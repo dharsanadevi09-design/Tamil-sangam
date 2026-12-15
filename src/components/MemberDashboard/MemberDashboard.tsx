@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { MemberApplication, DonationRecord, SystemNotification } from '../../types';
 import { DigitalIdCard } from '../IdCard/DigitalIdCard';
 import { DonationReceipt } from '../Donation/DonationReceipt';
-import { getDonations, getCertificates, getNotifications } from '../../services/storageService';
+import { getDonations, getCertificates, getNotifications, saveDonations } from '../../services/storageService';
 import { api } from '../../services/apiClient';
 import { User, QrCode, CreditCard, Heart, Award, Bell, ShieldCheck, LogOut, CheckCircle2, Clock, Mail, FileText } from 'lucide-react';
 
@@ -22,19 +22,31 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<'CARD' | 'PROFILE' | 'MEMBERSHIP' | 'PAYMENTS' | 'DONATIONS' | 'CERTIFICATES' | 'EVENTS' | 'NOTIFICATIONS'>('CARD');
   const [selectedDonation, setSelectedDonation] = useState<DonationRecord | null>(null);
   const [liveNotifications, setLiveNotifications] = useState<SystemNotification[]>([]);
+  const [liveDonations, setLiveDonations] = useState<DonationRecord[]>(() => getDonations());
 
   useEffect(() => {
-    // Fetch live notifications for this member from database
-    api.getNotifications({ mobile: member.mobile })
+    // Fetch live notifications & donations for this member from database
+    api.getNotifications({ mobile: member.mobile, email: member.email })
       .then(res => {
-        if (Array.isArray(res) && res.length > 0) {
+        if (Array.isArray(res)) {
           setLiveNotifications(res);
         }
       })
       .catch(() => {});
-  }, [member.mobile, activeTab]);
 
-  const memberDonations = getDonations().filter(d => d.mobile === member.mobile || d.email === member.email);
+    api.getDonations()
+      .then(res => {
+        if (Array.isArray(res)) {
+          setLiveDonations(res);
+          saveDonations(res);
+        }
+      })
+      .catch(() => {});
+  }, [member.mobile, member.email, activeTab]);
+
+  const memberDonations = liveDonations.filter(
+    d => d.mobile === member.mobile || (member.email && d.email?.toLowerCase() === member.email.toLowerCase())
+  );
   const memberCertificates = getCertificates().filter(c => c.memberId === member.id || c.memberName === member.fullName);
   
   // Combine local and database notifications, deduplicating by ID

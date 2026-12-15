@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import type { DonationRecord } from '../../types';
 import { Printer, Mail, Phone, CheckCircle2, X, Landmark } from 'lucide-react';
+import { printElement } from '../../utils/printUtils';
 
 interface DonationReceiptProps {
   receipt: DonationRecord;
@@ -14,9 +15,10 @@ export const DonationReceipt: React.FC<DonationReceiptProps> = ({
 }) => {
   const [whatsappSent, setWhatsappSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
+  const printableRef = useRef<HTMLDivElement>(null);
 
   const handlePrint = () => {
-    window.print();
+    void printElement(printableRef.current);
   };
 
   const handleSimulateWhatsApp = () => {
@@ -34,16 +36,21 @@ export const DonationReceipt: React.FC<DonationReceiptProps> = ({
       
       {/* Action Header */}
       {onClose && (
-        <div className="no-print w-full flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Donation Receipt View</span>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
+        <div className="no-print w-full max-w-2xl flex items-center justify-between">
+          <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">Donation Receipt View</span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Donation Receipt"
+            className="text-slate-700 hover:text-[#8B1E26] bg-white hover:bg-slate-100 border border-slate-300 rounded-full p-2 shadow-sm transition-colors cursor-pointer"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
       )}
 
       {/* Official Printable Receipt Card */}
-      <div className="printable-area w-full bg-white rounded-2xl p-6 sm:p-10 shadow-2xl border-2 border-yellow-400/80 text-slate-900 relative overflow-hidden">
+      <div ref={printableRef} className="printable-area w-full max-w-2xl bg-white rounded-2xl p-6 sm:p-10 shadow-2xl border-2 border-yellow-400/80 text-slate-900 relative overflow-hidden">
         
         {/* Decorative Header Strip */}
         <div className="h-3 bg-yellow-400 absolute top-0 left-0 right-0" />
@@ -131,7 +138,7 @@ export const DonationReceipt: React.FC<DonationReceiptProps> = ({
       <div className="no-print flex flex-wrap items-center justify-center gap-3">
         <button
           onClick={handlePrint}
-          className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow transition-all"
+          className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow transition-all cursor-pointer"
         >
           <Printer className="w-4 h-4 text-yellow-400" />
           <span>Print / Download PDF Receipt</span>

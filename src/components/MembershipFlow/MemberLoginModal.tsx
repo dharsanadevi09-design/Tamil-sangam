@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Smartphone, ShieldCheck, ArrowRight, RefreshCw, X, CheckCircle2, User } from 'lucide-react';
-import { getMemberById } from '../../services/storageService';
+import { getMemberById, addNotification } from '../../services/storageService';
 import { api } from '../../services/apiClient';
 import type { MemberApplication } from '../../types';
 import { normalizeDigits } from '../../utils/numberUtils';
@@ -80,12 +80,26 @@ export const MemberLoginModal: React.FC<MemberLoginModalProps> = ({
       setTimer(45);
       setOtpDigits(['', '', '', '', '', '']);
     } catch (err: any) {
+      if (err?.isEndpointMissing) {
+        const localMember = getMemberById(cleanNumber);
+        if (localMember) {
+          setIsSubmitting(false);
+          setStep('OTP');
+          setTimer(45);
+          setOtpDigits(['', '', '', '', '', '']);
+          return;
+        }
+      }
       setIsSubmitting(false);
       setErrorMsg(
-        err.message ||
-        (currentLang === 'ta'
-          ? 'இந்த கைபேசி எண் தமிழ் சங்கத்தில் பதிவு செய்யப்படவில்லை அல்லது OTP அனுப்புவதில் பிழை ஏற்பட்டது.'
-          : 'This mobile number is not registered or failed to dispatch OTP.')
+        err?.isEndpointMissing
+          ? (currentLang === 'ta'
+              ? 'இந்த கைபேசி எண் தமிழ் சங்கத்தில் பதிவு செய்யப்படவில்லை. தயவுசெய்து முதலில் உறுப்பினர் சேர்க்கையில் இணையவும்.'
+              : 'This mobile number is not registered. Please Join Tamil Sangam first.')
+          : (err.message ||
+              (currentLang === 'ta'
+                ? 'இந்த கைபேசி எண் தமிழ் சங்கத்தில் பதிவு செய்யப்படவில்லை அல்லது OTP அனுப்புவதில் பிழை ஏற்பட்டது.'
+                : 'This mobile number is not registered or failed to dispatch OTP.'))
       );
     }
   };
@@ -112,11 +126,23 @@ export const MemberLoginModal: React.FC<MemberLoginModalProps> = ({
       const res = await api.memberLogin(cleanMobile, enteredOtp);
       setIsSubmitting(false);
       if (res.member) {
+        addNotification({
+          title: 'Member Login Successful 🔐',
+          message: `Welcome back ${res.member.fullName}! Logged into Member Portal.`,
+          type: 'SYSTEM',
+          recipientMobile: res.member.mobile
+        });
         onLoginSuccess(res.member);
         onClose();
       } else {
         const localMember = getMemberById(cleanMobile);
         if (localMember) {
+          addNotification({
+            title: 'Member Login Successful 🔐',
+            message: `Welcome back ${localMember.fullName}! Logged into Member Portal.`,
+            type: 'SYSTEM',
+            recipientMobile: localMember.mobile
+          });
           onLoginSuccess(localMember);
           onClose();
         } else {

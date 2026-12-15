@@ -21,14 +21,20 @@ import { AdminLoginModal } from './components/AdminLoginModal';
 
 import { 
   addMemberApplication, 
+  addNotification,
   getEvents, 
+  saveEvents,
   getSavedLoggedInMember, 
   saveLoggedInMember, 
   getSavedLoggedInAdmin, 
   saveLoggedInAdmin,
   getGallery
 } from './services/storageService';
-import type { MemberApplication, DonationRecord, AdminAccount } from './types';
+import { api } from './services/apiClient';
+import { TN_DISTRICTS } from './data/mockData';
+import type { MemberApplication, DonationRecord, AdminAccount, EventItem } from './types';
+import { getDistrictLabel, getEventText, getGalleryCategoryLabel } from './utils/translations';
+import { X, CheckCircle2, Calendar, Loader2, Zap } from 'lucide-react';
 
 export function App() {
   const [currentLang, setCurrentLang] = useState<'en' | 'ta'>('en');
@@ -65,6 +71,87 @@ export function App() {
   const [isMemberLoginModalOpen, setIsMemberLoginModalOpen] = useState(false);
   const [isAdminPasswordModalOpen, setIsAdminPasswordModalOpen] = useState(false);
   const [selectedPasaraiId, setSelectedPasaraiId] = useState<string | undefined>(undefined);
+
+  // Event Registration Modal State
+  const [selectedEventForReg, setSelectedEventForReg] = useState<EventItem | null>(null);
+  const [eventRegName, setEventRegName] = useState('');
+  const [eventRegMobile, setEventRegMobile] = useState('');
+  const [eventRegEmail, setEventRegEmail] = useState('');
+  const [eventRegDistrict, setEventRegDistrict] = useState(TN_DISTRICTS[2].name);
+  const [isRegisteringEvent, setIsRegisteringEvent] = useState(false);
+  const [eventRegConfirmation, setEventRegConfirmation] = useState<{ id: string; eventTitle: string; mobile: string } | null>(null);
+
+  const openEventRegistration = (evt: EventItem) => {
+    setSelectedEventForReg(evt);
+    setEventRegConfirmation(null);
+    if (loggedInMember) {
+      setEventRegName(
+        currentLang === 'ta' && loggedInMember.nameTamil ? loggedInMember.nameTamil : loggedInMember.fullName
+      );
+      setEventRegMobile(loggedInMember.mobile || '');
+      setEventRegEmail(loggedInMember.email || '');
+      setEventRegDistrict(loggedInMember.district || evt.district || TN_DISTRICTS[2].name);
+    } else {
+      setEventRegName('');
+      setEventRegMobile('');
+      setEventRegEmail('');
+      setEventRegDistrict(evt.district || TN_DISTRICTS[2].name);
+    }
+  };
+
+  const handleSubmitEventRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEventForReg) return;
+    const cleanMobile = eventRegMobile.replace(/\D/g, '').slice(-10);
+    if (!eventRegName.trim() || cleanMobile.length !== 10) return;
+
+    setIsRegisteringEvent(true);
+    let regId = `EVREG-${Date.now().toString().slice(-6)}`;
+    try {
+      const res = await api.registerEvent(selectedEventForReg.id, {
+        memberName: eventRegName.trim(),
+        memberMobile: cleanMobile,
+        memberEmail: eventRegEmail.trim(),
+        district: eventRegDistrict,
+        eventTitle: selectedEventForReg.title,
+        eventTitleTamil: selectedEventForReg.titleTamil,
+        eventDate: selectedEventForReg.date,
+        eventVenue: selectedEventForReg.venue,
+        amountPaid: selectedEventForReg.registrationFee || 0,
+      });
+      if (res.registration?.id) regId = res.registration.id;
+      if (res.event) {
+        const updatedEvents = getEvents().map(ev => ev.id === res.event!.id ? res.event! : ev);
+        saveEvents(updatedEvents);
+      }
+    } catch {
+      const updatedEvents = getEvents().map(ev =>
+        ev.id === selectedEventForReg.id ? { ...ev, registeredCount: (ev.registeredCount || 0) + 1 } : ev
+      );
+      saveEvents(updatedEvents);
+    } finally {
+      addNotification({
+        title: 'Event Registration Confirmed 📅',
+        message: `You are registered for "${selectedEventForReg.title}" (${selectedEventForReg.date}). Registration Ref: ${regId}.`,
+        type: 'EVENT',
+        recipientMobile: cleanMobile,
+      });
+      if (loggedInMember && loggedInMember.mobile && loggedInMember.mobile !== cleanMobile) {
+        addNotification({
+          title: 'Event Registration Confirmed 📅',
+          message: `Registered for "${selectedEventForReg.title}" (${selectedEventForReg.date}). Ref: ${regId}.`,
+          type: 'EVENT',
+          recipientMobile: loggedInMember.mobile,
+        });
+      }
+      setEventRegConfirmation({
+        id: regId,
+        eventTitle: getEventText(selectedEventForReg, 'title', currentLang),
+        mobile: cleanMobile,
+      });
+      setIsRegisteringEvent(false);
+    }
+  };
 
   // Sync theme with HTML root document & body
   useEffect(() => {
@@ -274,14 +361,20 @@ export function App() {
 
             {/* 4. DEDICATED EVENTS PAGE */}
             {activeTab === 'events' && (
-              <section className="py-16 min-h-screen bg-[#FAF8F5] dark:bg-slate-950 text-slate-800 dark:text-gray-100 transition-colors duration-300">
+              <section id="events" className="py-16 min-h-screen bg-[#FAF8F5] dark:bg-slate-950 text-slate-800 dark:text-gray-100 transition-colors duration-300">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
                   <div className="bg-[#8B1E26] text-white rounded-3xl p-8 shadow-2xl">
                     <span className="bg-white/20 text-white font-black text-xs px-3 py-1 rounded uppercase tracking-wider">
-                      CONVENTIONS & MEETS
+                      {currentLang === 'ta' ? 'மாநாடுகள் & சந்திப்புகள்' : 'CONVENTIONS & MEETS'}
                     </span>
-                    <h1 className="text-3xl font-extrabold text-white mt-2 font-heading">Sangam Events 2026</h1>
-                    <p className="text-xs text-gray-200">Register for state level symposiums and youth tournaments.</p>
+                    <h1 className="text-3xl font-extrabold text-white mt-2 font-heading">
+                      {currentLang === 'ta' ? 'சங்க நிகழ்வுகள் 2026' : 'Sangam Events 2026'}
+                    </h1>
+                    <p className="text-xs text-gray-200">
+                      {currentLang === 'ta'
+                        ? 'மாநில அளவிலான கருத்தரங்குகள் மற்றும் இளைஞர் போட்டிகளில் பதிவு செய்யுங்கள்.'
+                        : 'Register for state level symposiums and youth tournaments.'}
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -289,26 +382,35 @@ export function App() {
                       <div key={evt.id} className={`rounded-2xl overflow-hidden shadow-lg border flex flex-col sm:flex-row transition-colors ${
                         theme === 'dark' ? 'bg-[#1E232B] border-gray-800 text-white' : 'bg-white border-slate-200/80 text-slate-900'
                       }`}>
-                        <img src={evt.bannerUrl} alt="" className="w-full sm:w-48 h-48 object-cover shrink-0" />
+                        <img
+                          src={evt.bannerUrl}
+                          alt={getEventText(evt, 'title', currentLang)}
+                          className="w-full sm:w-48 h-48 object-cover shrink-0"
+                        />
                         <div className="p-5 flex flex-col justify-between space-y-3">
                           <div>
                             <span className="bg-[#8B1E26] text-white text-[10px] font-bold px-2 py-0.5 rounded">
-                              {evt.district} District
+                              {currentLang === 'ta' ? `${getDistrictLabel(evt.district, 'ta')} மாவட்டம்` : `${evt.district} District`}
                             </span>
-                            <h3 className={`font-extrabold text-base mt-1 ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{evt.titleTamil}</h3>
-                            <p className={`text-xs ${theme === 'dark' ? 'text-gray-400' : 'text-slate-500'}`}>{evt.title}</p>
-                            <p className={`text-xs mt-2 line-clamp-2 ${theme === 'dark' ? 'text-gray-300' : 'text-slate-600'}`}>{evt.description}</p>
+                            <h3 className={`font-extrabold text-base mt-1 ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                              {getEventText(evt, 'title', currentLang)}
+                            </h3>
+                            <p className={`text-xs mt-2 line-clamp-2 ${theme === 'dark' ? 'text-gray-300' : 'text-slate-600'}`}>
+                              {getEventText(evt, 'description', currentLang)}
+                            </p>
                           </div>
 
                           <div className={`pt-2 border-t flex items-center justify-between text-xs ${
                             theme === 'dark' ? 'border-gray-800' : 'border-slate-100'
                           }`}>
-                            <span className="font-bold text-[#8B1E26] dark:text-red-400">Date: {evt.date}</span>
+                            <span className="font-bold text-[#8B1E26] dark:text-red-400">
+                              {currentLang === 'ta' ? `நாள்: ${evt.date}` : `Date: ${evt.date}`}
+                            </span>
                             <button
-                              onClick={() => setIsOtpModalOpen(true)}
+                              onClick={() => openEventRegistration(evt)}
                               className="bg-[#8B1E26] text-white font-extrabold px-3 py-1.5 rounded-lg text-xs hover:bg-[#72151C] transition-colors cursor-pointer"
                             >
-                              Register Event
+                              {currentLang === 'ta' ? 'நிகழ்வில் பதிவு செய்க' : 'Register Event'}
                             </button>
                           </div>
                         </div>
@@ -328,7 +430,7 @@ export function App() {
             {activeTab === 'gallery' && (() => {
               const allPhotos = getGallery();
               return (
-                <section className="py-16 min-h-screen bg-[#FAF8F5] dark:bg-slate-950 text-slate-900 dark:text-white transition-colors duration-300">
+                <section id="gallery" className="py-16 min-h-screen bg-[#FAF8F5] dark:bg-slate-950 text-slate-900 dark:text-white transition-colors duration-300">
                   <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-gray-800 pb-4">
                       <div>
@@ -355,7 +457,7 @@ export function App() {
                         <div key={g.id} className="overflow-hidden rounded-2xl bg-white dark:bg-[#1E232B] shadow-md group relative aspect-[4/3] border border-slate-200/80 dark:border-gray-800">
                           <img 
                             src={g.img} 
-                            alt={g.title} 
+                            alt={currentLang === 'ta' && g.titleTamil ? g.titleTamil : g.title} 
                             className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" 
                             onError={(e) => {
                               (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&w=600&q=80';
@@ -363,12 +465,9 @@ export function App() {
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-3 flex flex-col justify-end">
                             <span className="text-[10px] bg-amber-400 text-slate-950 font-black px-1.5 py-0.5 rounded w-fit mb-1">
-                              {g.category}
+                              {getGalleryCategoryLabel(g.category, currentLang)}
                             </span>
                             <p className="text-xs font-bold text-white line-clamp-1">{currentLang === 'ta' && g.titleTamil ? g.titleTamil : g.title}</p>
-                            {g.titleTamil && currentLang !== 'ta' && (
-                              <p className="text-[10px] text-amber-200 line-clamp-1">{g.titleTamil}</p>
-                            )}
                           </div>
                         </div>
                       ))}
@@ -380,7 +479,7 @@ export function App() {
 
             {/* 7. DEDICATED CONTACT PAGE */}
             {activeTab === 'contact' && (
-              <ContactPage currentLang={currentLang} />
+              <ContactPage currentLang={currentLang} loggedInMember={loggedInMember} />
             )}
 
           </div>
@@ -448,18 +547,162 @@ export function App() {
             setCurrentDonationReceipt(receipt);
           }}
           currentLang={currentLang}
+          loggedInMember={loggedInMember}
         />
       )}
 
       {/* DONATION RECEIPT VIEW MODAL */}
       {currentDonationReceipt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-slate-100 p-4 rounded-2xl max-w-3xl w-full">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCurrentDonationReceipt(null);
+          }}
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
+        >
+          <div className="bg-slate-100 p-4 sm:p-6 rounded-2xl max-w-3xl w-full relative my-4 sm:my-8">
+            <button
+              type="button"
+              onClick={() => setCurrentDonationReceipt(null)}
+              aria-label="Close Donation Receipt"
+              className="no-print absolute right-3 top-3 z-20 bg-white hover:bg-slate-200 text-slate-700 hover:text-[#8B1E26] p-2 rounded-full border border-slate-300 shadow cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
             <DonationReceipt
               receipt={currentDonationReceipt}
-              onClose={() => setCurrentDonationReceipt(null)}
               currentLang={currentLang}
             />
+          </div>
+        </div>
+      )}
+
+      {/* EVENT REGISTRATION MODAL */}
+      {selectedEventForReg && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedEventForReg(null);
+          }}
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
+        >
+          <div className="bg-white dark:bg-[#1E232B] text-slate-900 dark:text-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-slate-200 dark:border-gray-800 relative my-4 sm:my-8">
+            <button
+              type="button"
+              onClick={() => setSelectedEventForReg(null)}
+              aria-label="Close Event Registration"
+              className="absolute right-4 top-4 p-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-gray-200 hover:text-[#8B1E26] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="space-y-1.5 mb-5 pr-8">
+              <span className="bg-[#FDF2F2] dark:bg-red-950/50 text-[#8B1E26] dark:text-red-300 text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase">
+                {currentLang === 'ta' ? 'நிகழ்வு பதிவு' : 'Event Registration'}
+              </span>
+              <h3 className="text-lg font-extrabold font-heading">
+                {getEventText(selectedEventForReg, 'title', currentLang)}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-gray-400 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-[#8B1E26] dark:text-red-400" />
+                <span>{selectedEventForReg.date} • {getDistrictLabel(selectedEventForReg.district, currentLang)}</span>
+              </p>
+            </div>
+
+            {eventRegConfirmation ? (
+              <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 rounded-2xl p-4 space-y-2 text-xs">
+                <div className="flex items-center gap-2 font-extrabold text-emerald-800 dark:text-emerald-300 text-sm">
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <span>{currentLang === 'ta' ? 'நிகழ்வு பதிவு உறுதி செய்யப்பட்டது!' : 'Event Registration Confirmed!'}</span>
+                </div>
+                <p className="text-slate-700 dark:text-gray-200">
+                  {currentLang === 'ta'
+                    ? `பதிவு எண்: ${eventRegConfirmation.id}. உங்களின் கைபேசி (+91 ${eventRegConfirmation.mobile}) மற்றும் உறுப்பினர் அறிவிப்புப் பகுதிக்கு உறுதிப்படுத்தல் அறிவிப்பு அனுப்பப்பட்டுள்ளது.`
+                    : `Ref ID: ${eventRegConfirmation.id}. Confirmation notification has been sent to +91 ${eventRegConfirmation.mobile} and added to your Membership Notifications.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEventForReg(null)}
+                  className="w-full mt-2 bg-[#8B1E26] hover:bg-[#72151C] text-white font-bold py-2.5 rounded-xl cursor-pointer"
+                >
+                  {currentLang === 'ta' ? 'மூடுக' : 'Done'}
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitEventRegistration} className="space-y-3 text-xs">
+                {loggedInMember && (
+                  <button
+                    type="button"
+                    onClick={() => openEventRegistration(selectedEventForReg)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FDF2F2] dark:bg-red-950/50 border border-[#8B1E26]/20 text-[#8B1E26] dark:text-red-300 rounded-full text-[11px] font-bold cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 fill-current" />
+                    <span>{currentLang === 'ta' ? 'எனது விவரங்களை நிரப்புக' : 'Auto-fill My Details'}</span>
+                  </button>
+                )}
+
+                <div>
+                  <label className="block font-bold mb-1">{currentLang === 'ta' ? 'பெயர் *' : 'Full Name *'}</label>
+                  <input
+                    type="text"
+                    required
+                    value={eventRegName}
+                    onChange={(e) => setEventRegName(e.target.value)}
+                    placeholder={currentLang === 'ta' ? 'உங்கள் பெயர்' : 'Enter your name'}
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold mb-1">{currentLang === 'ta' ? 'கைபேசி எண் *' : 'Mobile Number *'}</label>
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    value={eventRegMobile}
+                    onChange={(e) => setEventRegMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder={currentLang === 'ta' ? '10 இலக்க எண்' : '10-digit mobile'}
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold mb-1">{currentLang === 'ta' ? 'மின்னஞ்சல்' : 'Email'}</label>
+                  <input
+                    type="email"
+                    value={eventRegEmail}
+                    onChange={(e) => setEventRegEmail(e.target.value)}
+                    placeholder="email@example.com"
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold mb-1">{currentLang === 'ta' ? 'மாவட்டம்' : 'District'}</label>
+                  <select
+                    value={eventRegDistrict}
+                    onChange={(e) => setEventRegDistrict(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-semibold"
+                  >
+                    {TN_DISTRICTS.map(d => (
+                      <option key={d.id} value={d.name}>
+                        {currentLang === 'ta' ? d.nameTamil : d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isRegisteringEvent}
+                  className="w-full flex items-center justify-center gap-2 bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3 rounded-xl shadow-lg cursor-pointer mt-2"
+                >
+                  {isRegisteringEvent ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <span>{currentLang === 'ta' ? 'பதிவை உறுதி செய்க' : 'CONFIRM EVENT REGISTRATION'}</span>
+                  )}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}

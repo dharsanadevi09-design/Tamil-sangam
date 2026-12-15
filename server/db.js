@@ -115,6 +115,21 @@ export function initDatabase() {
       createdAt TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
+    CREATE TABLE IF NOT EXISTS event_registrations (
+      id TEXT PRIMARY KEY,
+      eventId TEXT NOT NULL,
+      eventTitle TEXT,
+      memberName TEXT NOT NULL,
+      memberMobile TEXT NOT NULL,
+      memberEmail TEXT,
+      district TEXT,
+      ticketsCount INTEGER DEFAULT 1,
+      amountPaid REAL DEFAULT 0,
+      registrationDate TEXT,
+      qrCode TEXT,
+      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
     CREATE TABLE IF NOT EXISTS certificates (
       id TEXT PRIMARY KEY,
       certificateNumber TEXT UNIQUE NOT NULL,
@@ -518,25 +533,347 @@ function seedInitialData() {
     }
   }
 
-  // Initial Pasarai Wings
+  // Initial Pasarai Wings (All 23 Wings)
   const pasCount = db.prepare('SELECT COUNT(*) as count FROM pasarai').get();
-  if (pasCount.count === 0) {
+  const seeded23Setting = db.prepare('SELECT value FROM settings WHERE key = ?').get('seeded_23_wings');
+  if (pasCount.count === 0 || !seeded23Setting) {
     const insertPas = db.prepare(`
-      INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
+      INSERT OR IGNORE INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const defaultWings = [
-      { id: 'PAS-01', name: 'Youth Wing', nameTamil: 'இளைஞர் பாசறை', description: 'Empowering young minds through sports and leadership training.', descriptionTamil: 'விளையாட்டு மற்றும் தலைமைத்துவ பயிற்சி மூலம் இளைஞர்களை ஊக்குவித்தல்.', officeBearers: JSON.stringify([{ title: 'State Secretary', name: 'K. Senthil Kumar', mobile: '+91 98765 43210' }]), memberCount: 8450, icon: 'Users', category: 'Youth & Leadership', image: 'https://images.unsplash.com/photo-1529156069898-49953e39b3ac?q=80&w=800&auto=format&fit=crop' },
-      { id: 'PAS-02', name: 'Women Wing', nameTamil: 'மகளிர் பாசறை', description: 'Fostering women entrepreneurship and cultural leadership.', descriptionTamil: 'பெண்கள் தொழில்முனைவு மற்றும் கலாச்சார தலைமையினை வளர்த்தல்.', officeBearers: JSON.stringify([{ title: 'State President', name: 'Dr. S. Kanimozhi', mobile: '+91 98765 43212' }]), memberCount: 6820, icon: 'HeartHandshake', category: 'Women Empowerment', image: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?q=80&w=800&auto=format&fit=crop' },
-      { id: 'PAS-03', name: 'Student Wing', nameTamil: 'மாணவர் பாசறை', description: 'Supporting students with scholarships and career guidance.', descriptionTamil: 'மாணவர்களுக்கு கல்வி உதவித்தொகை மற்றும் வழிகாட்டுதல் வழங்குதல்.', officeBearers: JSON.stringify([{ title: 'State Convenor', name: 'V. Karthik', mobile: '+91 98765 43214' }]), memberCount: 11200, icon: 'GraduationCap', category: 'Education', image: 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=80&w=800&auto=format&fit=crop' },
-      { id: 'PAS-05', name: 'Literature Wing', nameTamil: 'இலக்கியப் பாசறை', description: 'Promoting Sangam literature and Thirukkural symposiums.', descriptionTamil: 'சங்க இலக்கியம் மற்றும் திருக்குறள் கருத்தரங்குகளை ஊக்குவித்தல்.', officeBearers: JSON.stringify([{ title: 'Chief Advisor', name: 'Prof. N. Muthusamy', mobile: '+91 98765 43216' }]), memberCount: 3900, icon: 'BookOpen', category: 'Literature', image: 'https://images.unsplash.com/photo-1457369804613-52c61a468e7d?q=80&w=800&auto=format&fit=crop' },
-      { id: 'PAS-06', name: 'IT & Technology Wing', nameTamil: 'தகவல் தொழில்நுட்பப் பாசறை', description: 'Advancing Tamil computing and tech mentorship.', descriptionTamil: 'தமிழ் கணிமை மற்றும் தொழில்நுட்ப வழிகாட்டுதல்.', officeBearers: JSON.stringify([{ title: 'State Lead', name: 'Er. Sundararajan R.', mobile: '+91 98765 43217' }]), memberCount: 5100, icon: 'Cpu', category: 'Technology', image: 'https://images.unsplash.com/photo-1518770660439-4636190af475?q=80&w=800&auto=format&fit=crop' },
+      {
+        id: 'PAS-01',
+        name: 'Youth Wing',
+        nameTamil: 'இளைஞர் பாசறை',
+        description: 'Empowering young minds through sports, leadership training, and social service across Tamil Nadu.',
+        descriptionTamil: 'தமிழ்நாடு முழுவதும் விளையாட்டு, தலைமைத்துவ பயிற்சி மற்றும் சமூக சேவை மூலம் இளைஞர்களை ஊக்குவித்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'State Secretary', name: 'K. Senthil Kumar', mobile: '+91 98765 43210' },
+          { title: 'Joint Secretary', name: 'M. Arun Prasath', mobile: '+91 98765 43211' }
+        ]),
+        memberCount: 8450,
+        icon: 'Users',
+        category: 'Youth & Leadership',
+        image: 'https://images.unsplash.com/photo-1529156069898-49953e39b3ac?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-02',
+        name: 'Women Wing',
+        nameTamil: 'மகளிர் பாசறை',
+        description: 'Fostering women entrepreneurship, self-help initiatives, and cultural leadership.',
+        descriptionTamil: 'பெண்கள் தொழில்முனைவு, சுயஉதவி குழுக்கள் மற்றும் கலாச்சார தலைமையினை வளர்த்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'State President', name: 'Dr. S. Kanimozhi', mobile: '+91 98765 43212' },
+          { title: 'Secretary', name: 'R. Meenakshi', mobile: '+91 98765 43213' }
+        ]),
+        memberCount: 6820,
+        icon: 'HeartHandshake',
+        category: 'Women Empowerment',
+        image: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-03',
+        name: 'Student Wing',
+        nameTamil: 'மாணவர் பாசறை',
+        description: 'Supporting school and university students with scholarships, debates, and career guidance.',
+        descriptionTamil: 'மாணவர்களுக்கு கல்வி உதவித்தொகை, விவாதம் மற்றும் வாழ்க்கை வழிகாட்டுதல் வழங்குதல்.',
+        officeBearers: JSON.stringify([
+          { title: 'State Convenor', name: 'V. Karthik', mobile: '+91 98765 43214' }
+        ]),
+        memberCount: 11200,
+        icon: 'GraduationCap',
+        category: 'Education',
+        image: 'https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-04',
+        name: 'Art & Culture Wing',
+        nameTamil: 'கலை & பண்பாட்டு பாசறை',
+        description: 'Preserving traditional Tamil performing arts, folk music, Bharatanatyam, and drama.',
+        descriptionTamil: 'பாரம்பரிய தமிழ் கலைகள், கிராமிய இசை, பரதநாட்டியம் மற்றும் நாடகங்களை பாதுகாத்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'State Coordinator', name: 'Kalaichudarmani P. Thangaraj', mobile: '+91 98765 43215' }
+        ]),
+        memberCount: 4500,
+        icon: 'Palette',
+        category: 'Culture',
+        image: 'https://images.unsplash.com/photo-1601972599720-36938d4ecd31?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-05',
+        name: 'Literature Wing',
+        nameTamil: 'இலக்கியப் பாசறை',
+        description: 'Promoting Sangam literature, Thirukkural symposiums, poetry meets, and book publications.',
+        descriptionTamil: 'சங்க இலக்கியம், திருக்குறள் கருத்தரங்குகள், கவிவரங்கம் மற்றும் புத்தக வெளியீடுகளை ஊக்குவித்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'Chief Advisor', name: 'Prof. N. Muthusamy', mobile: '+91 98765 43216' }
+        ]),
+        memberCount: 3900,
+        icon: 'BookOpen',
+        category: 'Literature',
+        image: 'https://images.unsplash.com/photo-1457369804613-52c61a468e7d?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-06',
+        name: 'IT & Technology Wing',
+        nameTamil: 'தகவல் தொழில்நுட்பப் பாசறை',
+        description: 'Advancing Tamil computing, digital AI tools, open source Tamil software, and tech career mentorship.',
+        descriptionTamil: 'தமிழ் கணிமை, டிஜிட்டல் AI கருவிகள், திறந்த மூல தமிழ் மென்பொருள் மற்றும் தொழில்நுட்ப வழிகாட்டுதல்.',
+        officeBearers: JSON.stringify([
+          { title: 'State Lead', name: 'Er. Sundararajan R.', mobile: '+91 98765 43217' }
+        ]),
+        memberCount: 5100,
+        icon: 'Cpu',
+        category: 'Technology',
+        image: 'https://images.unsplash.com/photo-1518770660439-4636190af475?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-07',
+        name: 'Legal Wing',
+        nameTamil: 'சட்டப் பாசறை',
+        description: 'Providing pro-bono legal counsel, human rights awareness, and legal aid workshops.',
+        descriptionTamil: 'இலவச சட்ட ஆலோசனை, மனித உரிமைகள் விழிப்புணர்வு மற்றும் சட்ட உதவி பட்டறைகள்.',
+        officeBearers: JSON.stringify([
+          { title: 'Legal Counsel', name: 'Adv. A. Baskaran', mobile: '+91 98765 43218' }
+        ]),
+        memberCount: 1850,
+        icon: 'Scale',
+        category: 'Legal Aid',
+        image: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-08',
+        name: 'Medical & Healthcare Wing',
+        nameTamil: 'மருத்துவப் பாசறை',
+        description: 'Organizing medical camps, Siddha awareness, blood donation drives, and public health initiatives.',
+        descriptionTamil: 'மருத்துவ முகாம்கள், சித்த மருத்துவ விழிப்புணர்வு, ரத்த தான முகாம்கள் மற்றும் பொது சுகாதார உதவிகள்.',
+        officeBearers: JSON.stringify([
+          { title: 'Medical Director', name: 'Dr. C. Saravanan MD', mobile: '+91 98765 43219' }
+        ]),
+        memberCount: 2300,
+        icon: 'Stethoscope',
+        category: 'Healthcare',
+        image: 'https://images.unsplash.com/photo-1532629345422-7515f3d16bb6?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-09',
+        name: 'Education Wing',
+        nameTamil: 'கல்விப் பாசறை',
+        description: 'Developing digital Tamil learning materials, teacher training, and rural library networks.',
+        descriptionTamil: 'டிஜிட்டல் தமிழ் கற்றல் பொருட்கள், ஆசிரியர் பயிற்சி மற்றும் கிராமப்புற நூலக வலைப்பின்னல்.',
+        officeBearers: JSON.stringify([
+          { title: 'Director of Education', name: 'Dr. G. Rajendran', mobile: '+91 98765 43220' }
+        ]),
+        memberCount: 3400,
+        icon: 'School',
+        category: 'Education',
+        image: 'https://images.unsplash.com/photo-1509062522246-3755977927d7?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-10',
+        name: 'Media & Communications Wing',
+        nameTamil: 'ஊடகப் பாசறை',
+        description: 'Managing Sangam press relations, monthly journals, podcasts, and digital broadcasting.',
+        descriptionTamil: 'சங்க பத்திரிகை தொடர்புகள், மாத இதழ்கள், பாட்காஸ்ட் மற்றும் டிஜிட்டல் ஒளிபரப்பு நிர்வகித்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'Chief Editor', name: 'S. Ramanathan', mobile: '+91 98765 43221' }
+        ]),
+        memberCount: 1950,
+        icon: 'Radio',
+        category: 'Media',
+        image: 'https://images.unsplash.com/photo-1598899134739-24c46f58b8c0?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-11',
+        name: 'Traders & Commerce Wing',
+        nameTamil: 'வணிகர் பாசறை',
+        description: 'Supporting small businesses, MSMEs, Tamil trade networking, and commerce summits.',
+        descriptionTamil: 'சிறுதொழில், MSME நிறுவனங்கள், தமிழ் வணிக வலைப்பின்னல் மற்றும் வர்த்தக மாநாடுகள்.',
+        officeBearers: JSON.stringify([
+          { title: 'Commerce Secretary', name: 'T. Velnathan', mobile: '+91 98765 43222' }
+        ]),
+        memberCount: 4200,
+        icon: 'Building2',
+        category: 'Commerce',
+        image: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-12',
+        name: 'Farmers & Agriculture Wing',
+        nameTamil: 'உழவர் பாசறை',
+        description: 'Promoting organic farming, water conservation, traditional seed preservation, and farmer welfare.',
+        descriptionTamil: 'இயற்கை விவசாயம், நீர் பாதுகாப்பு, பாரம்பரிய விதைத் பாதுகாப்பு மற்றும் உழவர் நலன்.',
+        officeBearers: JSON.stringify([
+          { title: 'Agronomist Coordinator', name: 'P. Nallasamy', mobile: '+91 98765 43223' }
+        ]),
+        memberCount: 6100,
+        icon: 'Wheat',
+        category: 'Agriculture',
+        image: 'https://images.unsplash.com/photo-1500937386664-56d1dfef3854?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-13',
+        name: 'Labor & Workers Wing',
+        nameTamil: 'தொழிலாளர் பாசறை',
+        description: 'Advocating for unorganized sector workers, safety standards, and social security benefits.',
+        descriptionTamil: 'அமைப்பசாரா தொழிலாளர்களின் பாதுகாப்பு, சமூக பாதுகாப்பு பலன்கள் மற்றும் உரிமைகளுக்காக குரல் கொடுத்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'Union Coordinator', name: 'M. Pandian', mobile: '+91 98765 43224' }
+        ]),
+        memberCount: 5400,
+        icon: 'HardHat',
+        category: 'Welfare',
+        image: 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-14',
+        name: 'Environment & Ecology Wing',
+        nameTamil: 'சுற்றுச்சூழல் பாசறை',
+        description: 'Tree plantation drives, lake restoration, plastic-free campaigns, and biodiversity protection.',
+        descriptionTamil: 'மரக்கன்றுகள் நடுதல், ஏரிகள் சீரமைத்தல், நெகிழி இல்லா பிரச்சாரம் மற்றும் பல்லுயிர் பாதுகாப்பு.',
+        officeBearers: JSON.stringify([
+          { title: 'Eco Lead', name: 'S. Nithya Green', mobile: '+91 98765 43225' }
+        ]),
+        memberCount: 3100,
+        icon: 'Leaf',
+        category: 'Ecology',
+        image: 'https://images.unsplash.com/photo-1464226184884-fa280b87c399?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-15',
+        name: 'Sports & Athletics Wing',
+        nameTamil: 'விளையாட்டுப் பாசறை',
+        description: 'Promoting traditional Tamil sports (Silambam, Jallikattu, Kabaddi) and state athletics tournaments.',
+        descriptionTamil: 'சிலம்பம், ஜல்லிக்கட்டு, கபடி போன்ற பாரம்பரிய தமிழ் விளையாட்டுகள் மற்றும் மாநில தடகளப் போட்டிகள்.',
+        officeBearers: JSON.stringify([
+          { title: 'Sports Secretary', name: 'Silambam Master K. Durai', mobile: '+91 98765 43226' }
+        ]),
+        memberCount: 4800,
+        icon: 'Trophy',
+        category: 'Sports',
+        image: 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-16',
+        name: 'Social Welfare & Charity Wing',
+        nameTamil: 'தொண்டு & நலப் பாசறை',
+        description: 'Disaster relief efforts, orphan care support, old age home aid, and food distribution.',
+        descriptionTamil: 'பேரிடர் நிவாரண உதவிகள், ஆதரவற்றோர் ஆசிரம உதவி மற்றும் அன்னதான திட்டங்கள்.',
+        officeBearers: JSON.stringify([
+          { title: 'Charity Trustee', name: 'V. Alagappan', mobile: '+91 98765 43227' }
+        ]),
+        memberCount: 7200,
+        icon: 'Gift',
+        category: 'Social Charity',
+        image: 'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-17',
+        name: 'NRI & Diaspora Wing',
+        nameTamil: 'வெளிநாடு & புலம்பெயர்ந்தோர் பாசறை',
+        description: 'Connecting global Tamil Sangams in Singapore, Malaysia, USA, UK, Sri Lanka, and Gulf countries.',
+        descriptionTamil: 'சிங்கப்பூர், மலேசியா, அமெரிக்கா, இலங்கை மற்றும் வளைகுடா நாடுகளில் வாழும் தமிழ் சங்கங்களை இணைத்தல்.',
+        officeBearers: JSON.stringify([
+          { title: 'Global Liaison', name: 'Dr. Vijay Chidambaram', mobile: '+1 408 555 0192' }
+        ]),
+        memberCount: 3800,
+        icon: 'Globe',
+        category: 'International',
+        image: 'https://images.unsplash.com/photo-1526778548025-fa2f459cd5c1?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-18',
+        name: 'Archeology & History Wing',
+        nameTamil: 'தொல்பொருள் & வரலாற்றுப் பாசறை',
+        description: 'Keeladi research awareness, ancient inscription preservation, and historical site tours.',
+        descriptionTamil: 'கீழடி அகழ்வாராய்ச்சி விழிப்புணர்வு, கல்வெட்டுகள் பாதுகாப்பு மற்றும் வரலாற்று இடங்கள் பயணம்.',
+        officeBearers: JSON.stringify([
+          { title: 'Archaeology Advisor', name: 'Dr. R. Nagasamy', mobile: '+91 98765 43229' }
+        ]),
+        memberCount: 1600,
+        icon: 'Landmark',
+        category: 'History',
+        image: 'https://images.unsplash.com/photo-1600100397608-f09074052329?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-19',
+        name: 'Research & Publication Wing',
+        nameTamil: 'ஆராய்ச்சிப் பாசறை',
+        description: 'Funding academic research papers, publishing research journals, and manuscript digitalization.',
+        descriptionTamil: 'ஆராய்ச்சிக் கட்டுரைகளுக்கு நிதியளித்தல், ஆய்வு இதழ்கள் வெளியிடுதல் மற்றும் சுவடி டிஜிட்டல் மயமாக்கல்.',
+        officeBearers: JSON.stringify([
+          { title: 'Research Head', name: 'Dr. M. Sivam', mobile: '+91 98765 43230' }
+        ]),
+        memberCount: 1250,
+        icon: 'FileText',
+        category: 'Research',
+        image: 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-20',
+        name: 'Youth Skill Development Wing',
+        nameTamil: 'இளைஞர் திறன் பாசறை',
+        description: 'Vocational training, soft skills, public speaking in Tamil, and competitive exam coaching (TNPSC/UPSC).',
+        descriptionTamil: 'தொழிற்பயிற்சி, ஆளுமை திறன், மேடைப்பேச்சு மற்றும் TNPSC/UPSC போட்டித்தேர்வு பயிற்சிகள்.',
+        officeBearers: JSON.stringify([
+          { title: 'Skill Mentor', name: 'B. Elango IAS (Retd)', mobile: '+91 98765 43231' }
+        ]),
+        memberCount: 5900,
+        icon: 'Briefcase',
+        category: 'Skill Development',
+        image: 'https://images.unsplash.com/photo-1524178232363-1fb2b075b655?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-21',
+        name: 'Coastal & Fishermen Wing',
+        nameTamil: 'நெய்தல் & கடலோரப் பாசறை',
+        description: 'Protecting coastal community livelihoods, marine safety awareness, and fishermen welfare.',
+        descriptionTamil: 'கடலோர மக்களின் வாழ்வாதாரம் பாதுகாப்பு, கடல்சார் பாதுகாப்பு விழிப்புணர்வு மற்றும் மீனவர் நலன்.',
+        officeBearers: JSON.stringify([
+          { title: 'Coastal Lead', name: 'J. Crossman', mobile: '+91 98765 43232' }
+        ]),
+        memberCount: 4100,
+        icon: 'Anchor',
+        category: 'Coastal',
+        image: 'https://images.unsplash.com/photo-1544551763-46a013bb70d5?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-22',
+        name: 'Tribal Welfare Wing',
+        nameTamil: 'மலைவாழ் மக்கள் நலப் பாசறை',
+        description: 'Preserving indigenous tribal arts, education support for Nilgiris & Javadi hills children.',
+        descriptionTamil: 'பழங்குடியின மக்களின் கலைகள் பாதுகாப்பு மற்றும் மலைவாழ் குழந்தைகள் கல்வி உதவி.',
+        officeBearers: JSON.stringify([
+          { title: 'Tribal Secretary', name: 'C. Bomman', mobile: '+91 98765 43233' }
+        ]),
+        memberCount: 1400,
+        icon: 'Trees',
+        category: 'Tribal Welfare',
+        image: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?q=80&w=800&auto=format&fit=crop'
+      },
+      {
+        id: 'PAS-23',
+        name: 'Volunteers Wing',
+        nameTamil: 'தன்னார்வலர் பாசறை',
+        description: 'Rapid response volunteers force for community events, emergency relief, and civic duties.',
+        descriptionTamil: 'சமூக நிகழ்ச்சிகள், அவசர நிவாரணப் பணிகள் மற்றும் குடிமைப் பணிகளுக்கான தன்னார்வலர் படை.',
+        officeBearers: JSON.stringify([
+          { title: 'Volunteers Captain', name: 'R. Velu', mobile: '+91 98765 43234' }
+        ]),
+        memberCount: 9600,
+        icon: 'Sparkles',
+        category: 'Volunteers',
+        image: 'https://images.unsplash.com/photo-1559027615-cd4628902d4a?q=80&w=800&auto=format&fit=crop'
+      }
     ];
 
     for (const w of defaultWings) {
       insertPas.run(w.id, w.name, w.nameTamil, w.description, w.descriptionTamil, w.officeBearers, w.memberCount, w.icon, w.category, w.image);
     }
+
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('seeded_23_wings', '1');
   }
 
   // ID Format setting

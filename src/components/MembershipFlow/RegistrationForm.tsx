@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { MemberApplication } from '../../types';
 import { TN_DISTRICTS, MEMBERSHIP_CATEGORIES, PASARAI_WINGS } from '../../data/mockData';
+import { getMemberById } from '../../services/storageService';
 import { User, Phone, MapPin, ShieldCheck, Upload, ArrowRight, FileText, Camera, AlertTriangle, Lock, Zap, CheckCircle2 } from 'lucide-react';
 
 interface RegistrationFormProps {
@@ -107,6 +108,33 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   };
 
   const handleAutoFillSampleData = () => {
+    const existing = getMemberById(verifiedMobile);
+    if (existing) {
+      setFormData(prev => ({
+        ...prev,
+        fullName: existing.fullName,
+        nameTamil: existing.nameTamil,
+        dob: existing.dob || prev.dob,
+        gender: existing.gender || prev.gender,
+        guardianName: existing.guardianName,
+        occupation: existing.occupation || prev.occupation,
+        education: existing.education || prev.education,
+        bloodGroup: existing.bloodGroup || prev.bloodGroup,
+        whatsapp: existing.whatsapp || verifiedMobile,
+        email: existing.email,
+        doorNo: existing.doorNo || prev.doorNo,
+        street: existing.street || prev.street,
+        village: existing.village,
+        postOffice: existing.postOffice,
+        taluk: existing.taluk,
+        district: existing.district || TN_DISTRICTS[2].name,
+        pincode: existing.pincode || prev.pincode,
+        aadhaarNumber: existing.aadhaarNumber || prev.aadhaarNumber
+      }));
+      setErrorMsg('');
+      return;
+    }
+
     setFormData(prev => ({
       ...prev,
       fullName: 'Sundaram Ramachandran',

@@ -162,6 +162,9 @@ export const syncWithBackendDatabase = async () => {
     if (notifs && notifs.length > 0) {
       localStorage.setItem(KEYS.NOTIFICATIONS, JSON.stringify(notifs));
     }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('ts-storage-synced'));
+    }
   } catch (err) {
     console.warn('Backend sync skipped or offline:', err);
   } finally {

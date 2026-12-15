@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import type { MemberApplication } from '../../types';
 import { Phone, Mail, CheckCircle2, Printer } from 'lucide-react';
+import { printElement } from '../../utils/printUtils';
 
 interface DigitalIdCardProps {
   member: MemberApplication;
@@ -16,9 +17,10 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
   const [isFlipped, setIsFlipped] = useState(false);
   const [whatsappSent, setWhatsappSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
+  const printableRef = useRef<HTMLDivElement>(null);
 
   const handlePrint = () => {
-    window.print();
+    void printElement(printableRef.current);
   };
 
   const handleSimulateWhatsApp = () => {
@@ -59,7 +61,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
       </div>
 
       {/* Printable Area - ID Card Container */}
-      <div className="printable-area relative w-full max-w-sm aspect-[1.586/1] rounded-2xl overflow-hidden shadow-2xl border-2 border-amber-400 bg-gradient-to-br from-[#181B20] via-[#1D1719] to-[#281318] text-white flex flex-col justify-between select-none">
+      <div ref={printableRef} className="printable-area relative w-full max-w-sm aspect-[1.586/1] rounded-2xl overflow-hidden shadow-2xl border-2 border-amber-400 bg-gradient-to-br from-[#181B20] via-[#1D1719] to-[#281318] text-white flex flex-col justify-between select-none">
         
         {/* Background Watermark Pattern */}
         <div className="absolute inset-0 opacity-5 bg-[radial-gradient(#FFD100_1px,transparent_1px)] [background-size:16px_16px] pointer-events-none" />

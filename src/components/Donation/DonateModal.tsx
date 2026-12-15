@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import type { DonationRecord } from '../../types';
-import { addDonation } from '../../services/storageService';
+import React, { useState, useEffect } from 'react';
+import type { DonationRecord, MemberApplication } from '../../types';
+import { addDonation, addNotification } from '../../services/storageService';
 import { Heart, X, RefreshCw, Zap } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -9,14 +9,19 @@ interface DonateModalProps {
   onClose: () => void;
   onDonationCompleted: (receipt: DonationRecord) => void;
   currentLang: 'en' | 'ta';
+  loggedInMember?: MemberApplication | null;
 }
 
 export const DonateModal: React.FC<DonateModalProps> = ({
   isOpen,
   onClose,
   onDonationCompleted,
-  currentLang
+  currentLang,
+  loggedInMember
 }) => {
+  const formatMemberAddress = (m: MemberApplication) =>
+    [m.doorNo, m.street, m.village, m.taluk, m.district, m.state, m.pincode].filter(Boolean).join(', ');
+
   const [donorName, setDonorName] = useState('Er. N. Sivakumar');
   const [mobile, setMobile] = useState('9841098765');
   const [whatsapp, setWhatsapp] = useState('9841098765');
@@ -28,6 +33,20 @@ export const DonateModal: React.FC<DonateModalProps> = ({
   const [paymentMethod, setPaymentMethod] = useState('UPI / GPay / PhonePe');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (isOpen && loggedInMember) {
+      setDonorName(
+        currentLang === 'ta' && loggedInMember.nameTamil
+          ? loggedInMember.nameTamil
+          : loggedInMember.fullName
+      );
+      setMobile(loggedInMember.mobile || '');
+      setWhatsapp(loggedInMember.whatsapp || loggedInMember.mobile || '');
+      setEmail(loggedInMember.email || '');
+      setAddress(formatMemberAddress(loggedInMember) || loggedInMember.district || 'Tamil Nadu');
+    }
+  }, [isOpen, loggedInMember, currentLang]);
+
   if (!isOpen) return null;
 
   const purposes = [
@@ -38,6 +57,19 @@ export const DonateModal: React.FC<DonateModalProps> = ({
   ];
 
   const handleAutoFillSample = () => {
+    if (loggedInMember) {
+      setDonorName(
+        currentLang === 'ta' && loggedInMember.nameTamil
+          ? loggedInMember.nameTamil
+          : loggedInMember.fullName
+      );
+      setMobile(loggedInMember.mobile || '');
+      setWhatsapp(loggedInMember.whatsapp || loggedInMember.mobile || '');
+      setEmail(loggedInMember.email || '');
+      setAddress(formatMemberAddress(loggedInMember) || loggedInMember.district || 'Tamil Nadu');
+      return;
+    }
+
     setDonorName(currentLang === 'ta' ? 'முனைவர் கா. அன்பழகன்' : 'Dr. K. Anbazhagan');
     setMobile('9444012345');
     setWhatsapp('9444012345');
@@ -76,6 +108,15 @@ export const DonateModal: React.FC<DonateModalProps> = ({
         confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
       } catch (err) {}
 
+      if (loggedInMember && loggedInMember.mobile && loggedInMember.mobile !== newReceipt.mobile) {
+        addNotification({
+          title: 'Donation Received & Receipt Generated',
+          message: `Donation of ₹${newReceipt.amount} completed (${newReceipt.receiptNumber}).`,
+          type: 'DONATION',
+          recipientMobile: loggedInMember.mobile,
+        });
+      }
+
       setIsSubmitting(false);
       onDonationCompleted(newReceipt);
     } catch (err: any) {
@@ -85,12 +126,20 @@ export const DonateModal: React.FC<DonateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto">
-      <div className="bg-white dark:bg-[#1E232B] rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200/80 dark:border-gray-800 my-8 relative text-slate-900 dark:text-white">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
+    >
+      <div className="bg-white dark:bg-[#1E232B] rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200/80 dark:border-gray-800 my-4 sm:my-8 relative text-slate-900 dark:text-white">
         
         <button 
+          type="button"
           onClick={onClose} 
-          className="absolute right-4 top-4 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          aria-label="Close Donation Modal"
+          title={currentLang === 'ta' ? 'மூடுக' : 'Close'}
+          className="absolute right-4 top-4 z-20 text-slate-600 dark:text-gray-200 hover:text-[#8B1E26] dark:hover:text-white p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-gray-700 shadow-sm transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -115,7 +164,11 @@ export const DonateModal: React.FC<DonateModalProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FDF2F2] dark:bg-red-950/50 hover:bg-[#FBE8E8] border border-[#8B1E26]/20 text-[#8B1E26] dark:text-red-300 rounded-full text-[11px] font-bold transition-all shadow-sm mt-2 cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5 fill-current text-[#8B1E26] dark:text-red-400" />
-            <span>{currentLang === 'ta' ? 'மாதிரி விவரங்களை நிரப்புக' : 'Auto-fill Demo Details'}</span>
+            <span>
+              {loggedInMember
+                ? (currentLang === 'ta' ? 'எனது விவரங்களை நிரப்புக' : 'Auto-fill My Details')
+                : (currentLang === 'ta' ? 'மாதிரி விவரங்களை நிரப்புக' : 'Auto-fill Demo Details')}
+            </span>
           </button>
         </div>
 
@@ -260,25 +313,37 @@ export const DonateModal: React.FC<DonateModalProps> = ({
             </select>
           </div>
 
-          {/* Submit in Royal Maroon matching Home Page */}
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="w-full flex items-center justify-center gap-2 bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3.5 rounded-xl shadow-lg transition-all uppercase text-xs tracking-wider cursor-pointer"
-          >
-            {isSubmitting ? (
-              <RefreshCw className="w-5 h-5 animate-spin" />
-            ) : (
-              <>
-                <Heart className="w-4 h-4 fill-current" />
-                <span>
-                  {currentLang === 'ta'
-                    ? `₹${(customAmount ? parseFloat(customAmount) : amount).toLocaleString()} வழங்கி ரசீது பெறுக`
-                    : `DONATE ₹${(customAmount ? parseFloat(customAmount) : amount).toLocaleString()} & GENERATE RECEIPT`}
-                </span>
-              </>
-            )}
-          </button>
+          {/* Action Buttons: Cancel & Submit */}
+          <div className="flex flex-col-reverse sm:flex-row items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSubmitting}
+              className="w-full sm:w-1/3 flex items-center justify-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold py-3.5 rounded-xl border border-slate-300 dark:border-gray-700 transition-all uppercase text-xs tracking-wider cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              <span>{currentLang === 'ta' ? 'ரத்து செய்க' : 'Cancel'}</span>
+            </button>
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full sm:w-2/3 flex items-center justify-center gap-2 bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3.5 rounded-xl shadow-lg transition-all uppercase text-xs tracking-wider cursor-pointer"
+            >
+              {isSubmitting ? (
+                <RefreshCw className="w-5 h-5 animate-spin" />
+              ) : (
+                <>
+                  <Heart className="w-4 h-4 fill-current" />
+                  <span>
+                    {currentLang === 'ta'
+                      ? `₹${(customAmount ? parseFloat(customAmount) : amount).toLocaleString()} வழங்கி ரசீது பெறுக`
+                      : `DONATE ₹${(customAmount ? parseFloat(customAmount) : amount).toLocaleString()} & GENERATE RECEIPT`}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
 
         </form>
 

@@ -12,7 +12,21 @@ import type {
   ContactMessage
 } from '../types';
 
-const API_BASE = '/api';
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
+
+export class ApiError extends Error {
+  status: number;
+  notRegistered?: boolean;
+  isEndpointMissing?: boolean;
+
+  constructor(message: string, status: number, options?: { notRegistered?: boolean; isEndpointMissing?: boolean }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.notRegistered = options?.notRegistered;
+    this.isEndpointMissing = options?.isEndpointMissing;
+  }
+}
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const headers = {
@@ -26,8 +40,31 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   });
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => ({}));
-    throw new Error(errorBody.error || `Request failed with status ${response.status}`);
+    let errorBody: any = null;
+    try {
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        errorBody = await response.json();
+      }
+    } catch {
+      errorBody = null;
+    }
+
+    if (errorBody?.error) {
+      throw new ApiError(errorBody.error, response.status, {
+        notRegistered: Boolean(errorBody.notRegistered),
+      });
+    }
+
+    if (response.status === 404) {
+      throw new ApiError(
+        `API endpoint not found (${endpoint}). Ensure the backend server is running.`,
+        404,
+        { isEndpointMissing: true }
+      );
+    }
+
+    throw new ApiError(`Request failed with status ${response.status}`, response.status);
   }
 
   return response.json();
@@ -98,15 +135,16 @@ export const api = {
       body: JSON.stringify(data)
     }),
 
-  approveMember: (id: string) =>
+  approveMember: (id: string, adminContext?: { adminId?: string; adminRole?: string; adminDistrict?: string }) =>
     request<{ success: boolean; message: string; member: MemberApplication }>(`/members/${encodeURIComponent(id)}/approve`, {
-      method: 'PUT'
+      method: 'PUT',
+      body: JSON.stringify(adminContext || {})
     }),
 
-  rejectMember: (id: string, reason: string) =>
+  rejectMember: (id: string, reason: string, adminContext?: { adminId?: string; adminRole?: string; adminDistrict?: string }) =>
     request<{ success: boolean; message: string; member: MemberApplication }>(`/members/${encodeURIComponent(id)}/reject`, {
       method: 'PUT',
-      body: JSON.stringify({ reason })
+      body: JSON.stringify({ reason, ...(adminContext || {}) })
     }),
 
   deleteMember: (id: string) =>
@@ -140,6 +178,26 @@ export const api = {
   deleteEvent: (id: string) =>
     request<{ success: boolean; message: string }>(`/events/${encodeURIComponent(id)}`, {
       method: 'DELETE'
+    }),
+
+  registerEvent: (
+    eventId: string,
+    data: {
+      memberName: string;
+      memberMobile: string;
+      memberEmail?: string;
+      district?: string;
+      ticketsCount?: number;
+      amountPaid?: number;
+      eventTitle?: string;
+      eventTitleTamil?: string;
+      eventDate?: string;
+      eventVenue?: string;
+    }
+  ) =>
+    request<{ success: boolean; message: string; registration: any; event?: EventItem }>(`/events/${encodeURIComponent(eventId)}/register`, {
+      method: 'POST',
+      body: JSON.stringify(data)
     }),
 
   // News
@@ -222,9 +280,10 @@ export const api = {
     }),
 
   // Notifications & Audit Message Logs
-  getNotifications: (params?: { mobile?: string; role?: string }) => {
+  getNotifications: (params?: { mobile?: string; email?: string; role?: string }) => {
     const query = new URLSearchParams();
     if (params?.mobile) query.set('mobile', params.mobile);
+    if (params?.email) query.set('email', params.email);
     if (params?.role) query.set('role', params.role);
     const qs = query.toString();
     return request<SystemNotification[]>(`/notifications${qs ? `?${qs}` : ''}`);

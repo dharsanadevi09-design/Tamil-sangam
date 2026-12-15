@@ -425,10 +425,19 @@ export async function notifyMembershipPayment({ member, amount, paymentMethod, t
 
   createNotification({
     title: 'New Member Fee Paid - Pending Approval',
-    message: `Received ₹${amount} from ${member.fullName} (${member.district}). Application #${member.id} waiting for your approval.`,
+    message: `Received ₹${amount} from ${member.fullName} (${member.district}). Application #${member.id} waiting for ${member.district} District Admin approval.`,
     type: 'MEMBERSHIP',
     recipientMobile: member.mobile,
     targetRole: 'ADMIN'
+  });
+
+  createNotification({
+    title: 'Payment Sent & Received ✓',
+    message: `₹${amount} (${paymentMethod}, Txn: ${txn}) received for your Tamil Sangam membership (#${member.id}). Sent to ${member.district} District Admin for verification.`,
+    type: 'MEMBERSHIP',
+    recipientMobile: member.mobile,
+    recipientEmail: member.email,
+    targetRole: 'USER'
   });
 }
 
@@ -593,6 +602,126 @@ export async function notifyDonation({ donation }) {
     type: 'DONATION',
     recipientMobile: donation.mobile,
     recipientEmail: donation.email,
+    targetRole: 'USER'
+  });
+}
+
+// TRIGGER: Member Login Notification
+export async function notifyMemberLogin({ member }) {
+  const loginTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const userMsg = `[தமிழ் சங்கம்] வணக்கம் ${member.fullName}! உங்கள் கணக்கில் ${loginTime} மணிக்கு வெற்றிகரமாக உள்நுழைவு (Login) செய்யப்பட்டது. / Hello ${member.fullName}, you logged into Tamil Sangam Member Portal at ${loginTime}.`;
+
+  await dispatchMessage({
+    recipient: member.mobile,
+    recipientType: 'USER',
+    channel: 'SMS',
+    subject: 'Tamil Sangam Member Login Alert',
+    message: userMsg
+  });
+
+  if (member.email) {
+    await dispatchMessage({
+      recipient: member.email,
+      recipientType: 'USER',
+      channel: 'EMAIL',
+      subject: '[தமிழ் சங்கம்] உறுப்பினர் கணக்கு உள்நுழைவு அறிவிப்பு',
+      message: userMsg,
+      html: `<div style="font-family: Arial, sans-serif; padding: 20px;"><h3 style="color: #8B1E26;">தமிழ் சங்கம் தமிழ்நாடு</h3><p>${userMsg}</p></div>`
+    });
+  }
+
+  createNotification({
+    title: 'Member Login Successful 🔐',
+    message: `Welcome back ${member.fullName}! You logged into the Member Portal at ${loginTime}.`,
+    type: 'SYSTEM',
+    recipientMobile: member.mobile,
+    recipientEmail: member.email || null,
+    targetRole: 'USER'
+  });
+}
+
+// TRIGGER: Event Registration Confirmed
+export async function notifyEventRegistration({ event, registration }) {
+  const eventTitle = event?.title || registration.eventTitle || 'Sangam Event';
+  const eventTitleTamil = event?.titleTamil || eventTitle;
+  const userMsg = `[தமிழ் சங்கம்] வணக்கம் ${registration.memberName}! "${eventTitleTamil}" நிகழ்வில் தங்களின் பதிவு உறுதி செய்யப்பட்டது (பதிவு எண்: ${registration.id}). நாள்: ${event?.date || registration.registrationDate}, இடம்: ${event?.venue || event?.district || 'Tamil Nadu'}.`;
+
+  await dispatchMessage({
+    recipient: registration.memberMobile,
+    recipientType: 'USER',
+    channel: 'SMS',
+    subject: `Event Registration Confirmed - ${registration.id}`,
+    message: userMsg
+  });
+
+  if (registration.memberEmail) {
+    await dispatchMessage({
+      recipient: registration.memberEmail,
+      recipientType: 'USER',
+      channel: 'EMAIL',
+      subject: `[தமிழ் சங்கம்] நிகழ்வு பதிவு உறுதிப்படுத்தல் - ${registration.id}`,
+      message: userMsg,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #8B1E26; margin-top: 0;">தமிழ் சங்கம் தமிழ்நாடு</h2>
+          <p>வணக்கம் <strong>${registration.memberName}</strong>,</p>
+          <p><strong>${eventTitleTamil}</strong> (${eventTitle}) நிகழ்வில் உங்களின் பதிவு வெற்றிகரமாக உறுதி செய்யப்பட்டது.</p>
+          <p><strong>பதிவு எண்:</strong> ${registration.id}<br><strong>நாள்:</strong> ${event?.date || registration.registrationDate}<br><strong>மாவட்டம்:</strong> ${event?.district || registration.district || 'Tamil Nadu'}</p>
+        </div>
+      `
+    });
+  }
+
+  createNotification({
+    title: 'Event Registration Confirmed 📅',
+    message: `You are registered for "${eventTitle}" (${event?.date || registration.registrationDate}). Registration Ref: ${registration.id}.`,
+    type: 'EVENT',
+    recipientMobile: registration.memberMobile,
+    recipientEmail: registration.memberEmail || null,
+    targetRole: 'USER'
+  });
+}
+
+// TRIGGER: Contact Inquiry / Problem Marked as Resolved by Admin
+export async function notifyContactResolved({ inquiry }) {
+  const userName = inquiry.name || inquiry.fullName || 'Member';
+  const refId = inquiry.id || inquiry.refId || 'INQ';
+  const userMsg = `[தமிழ் சங்கம்] வணக்கம் ${userName}! தங்களின் விசாரணை/பிரச்சினை (குறிப்பு எண்: ${refId}) தமிழ் சங்க நிர்வாகத்தால் வெற்றிகரமாக தீர்க்கப்பட்டது (Resolved). / Hello ${userName}, your inquiry (${refId}) has been resolved by Tamil Sangam.`;
+
+  if (inquiry.mobile) {
+    await dispatchMessage({
+      recipient: inquiry.mobile,
+      recipientType: 'USER',
+      channel: 'SMS',
+      subject: `Tamil Sangam Inquiry Resolved - Ref: ${refId}`,
+      message: userMsg
+    });
+  }
+
+  if (inquiry.email) {
+    await dispatchMessage({
+      recipient: inquiry.email,
+      recipientType: 'USER',
+      channel: 'EMAIL',
+      subject: `[தமிழ் சங்கம்] உங்களின் விசாரணை தீர்க்கப்பட்டது - Ref: ${refId}`,
+      message: userMsg,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #8B1E26; margin-top: 0;">தமிழ் சங்கம் தமிழ்நாடு</h2>
+          <p>வணக்கம் <strong>${userName}</strong>,</p>
+          <p>தங்களின் விசாரணை / பிரச்சினை (குறிப்பு எண்: <strong>${refId}</strong>) வெற்றிகரமாக <strong>தீர்க்கப்பட்டது (Resolved)</strong>.</p>
+          <p style="font-size: 13px; color: #64748b;">நன்றி,<br><strong>தமிழ் சங்கம் உதவி மையம்</strong></p>
+        </div>
+      `
+    });
+  }
+
+  createNotification({
+    title: 'Your Inquiry Has Been Resolved ✓',
+    message: `Hello ${userName}, your support inquiry (${refId}) has been marked as resolved by Tamil Sangam.`,
+    type: 'SYSTEM',
+    recipientMobile: inquiry.mobile || null,
+    recipientEmail: inquiry.email || null,
     targetRole: 'USER'
   });
 }

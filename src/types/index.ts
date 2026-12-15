@@ -43,10 +43,11 @@ export interface Pasarai {
   nameTamil: string;
   description: string;
   descriptionTamil: string;
-  officeBearers: { title: string; name: string; mobile: string }[];
+  officeBearers: { title: string; titleTamil?: string; name: string; nameTamil?: string; mobile: string }[];
   memberCount: number;
   icon: string;
   category: string;
+  categoryTamil?: string;
   image?: string;
 }
 
@@ -129,8 +130,10 @@ export interface EventItem {
   date: string;
   time: string;
   venue: string;
+  venueTamil?: string;
   district: string;
   description: string;
+  descriptionTamil?: string;
   registrationFee: number;
   maxParticipants: number;
   registeredCount: number;
@@ -171,7 +174,9 @@ export interface NewsItem {
   category: 'News' | 'Press Release' | 'Announcement' | 'Circular' | 'Public Notice';
   date: string;
   summary: string;
+  summaryTamil?: string;
   content: string;
+  contentTamil?: string;
   imageUrl?: string;
 }
 

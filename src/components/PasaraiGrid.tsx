@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { getPasaraiWings } from '../services/storageService';
 import type { Pasarai } from '../types';
 import { Search, ArrowRight, ShieldCheck, ChevronRight } from 'lucide-react';
+import { getWingCategoryLabel, getOfficeBearerTitle, getOfficeBearerName } from '../utils/translations';
 
 interface PasaraiGridProps {
   onSelectPasaraiToJoin: (pasaraiId: string) => void;
@@ -19,16 +20,39 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
   onGoToDashboard
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const allWings = getPasaraiWings();
-  const [selectedWing, setSelectedWing] = useState<Pasarai | null>(
-    selectedPasaraiId ? allWings.find(p => p.id === selectedPasaraiId) || allWings[0] : allWings[0]
-  );
+  const [allWings, setAllWings] = useState<Pasarai[]>(() => getPasaraiWings());
+  const [selectedWing, setSelectedWing] = useState<Pasarai | null>(() => {
+    const wings = getPasaraiWings();
+    return selectedPasaraiId ? wings.find(p => p.id === selectedPasaraiId) || wings[0] : wings[0];
+  });
+
+  useEffect(() => {
+    const handleSync = () => {
+      const updatedWings = getPasaraiWings();
+      setAllWings(updatedWings);
+      setSelectedWing(prev => {
+        if (selectedPasaraiId) {
+          return updatedWings.find(p => p.id === selectedPasaraiId) || updatedWings[0] || null;
+        }
+        if (prev) {
+          return updatedWings.find(p => p.id === prev.id) || updatedWings[0] || null;
+        }
+        return updatedWings[0] || null;
+      });
+    };
+    window.addEventListener('ts-storage-synced', handleSync);
+    return () => window.removeEventListener('ts-storage-synced', handleSync);
+  }, [selectedPasaraiId]);
 
   const filteredWings = allWings.filter(w =>
     w.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     w.nameTamil.includes(searchQuery) ||
-    w.category.toLowerCase().includes(searchQuery.toLowerCase())
+    w.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    getWingCategoryLabel(w.category, 'ta', w.categoryTamil).includes(searchQuery)
   );
+
+  const formatWingId = (id: string) =>
+    currentLang === 'ta' ? `பாசறை #${id.replace(/\D/g, '') || id}` : `Wing #${id}`;
 
   return (
     <section id="pasarai" className="py-16 bg-[#FAF8F5] dark:bg-slate-950 text-slate-800 dark:text-gray-100 transition-colors duration-300 min-h-screen">
@@ -37,7 +61,9 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
         {/* Section Title */}
         <div className="text-center max-w-3xl mx-auto mb-12 space-y-3">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-300 text-xs font-bold uppercase tracking-wider">
-            <span>{allWings.length} Specialized Wings</span>
+            <span>
+              {currentLang === 'ta' ? `${allWings.length} சிறப்புப் பாசறைகள்` : `${allWings.length} Specialized Wings`}
+            </span>
           </div>
           <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight font-heading">
             {currentLang === 'ta' ? `தமிழ் சங்கம் - ${allWings.length} பாசறைகள்` : `Tamil Sangam – ${allWings.length} Pasarai Wings`}
@@ -65,7 +91,7 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
         {selectedWing && (
           <div className="mb-10 bg-[#8B1E26] text-white rounded-2xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
             <div className="absolute right-0 top-0 bottom-0 w-1/2 opacity-30 pointer-events-none overflow-hidden">
-              <img src={selectedWing.image || '/hero-temple.jpg'} alt={selectedWing.name} className="w-full h-full object-cover" />
+              <img src={selectedWing.image || '/hero-temple.jpg'} alt={currentLang === 'ta' ? selectedWing.nameTamil : selectedWing.name} className="w-full h-full object-cover" />
             </div>
             <div className="absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-l from-transparent via-[#8B1E26]/90 to-[#8B1E26] pointer-events-none" />
             
@@ -73,14 +99,14 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
               <div className="lg:col-span-8 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="bg-white text-[#8B1E26] text-xs font-black px-2.5 py-1 rounded uppercase tracking-wider shadow">
-                    {selectedWing.category}
+                    {getWingCategoryLabel(selectedWing.category, currentLang, selectedWing.categoryTamil)}
                   </span>
                   <span className="text-xs text-amber-200 font-semibold">
-                    Wing #{selectedWing.id}
+                    {formatWingId(selectedWing.id)}
                   </span>
                 </div>
                 <h3 className="text-2xl sm:text-3xl font-extrabold text-white font-heading">
-                  {selectedWing.nameTamil} ({selectedWing.name})
+                  {currentLang === 'ta' ? selectedWing.nameTamil : selectedWing.name}
                 </h3>
                 <p className="text-sm text-gray-100 leading-relaxed">
                   {currentLang === 'ta' ? selectedWing.descriptionTamil : selectedWing.description}
@@ -92,8 +118,8 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
                     <div key={idx} className="bg-black/30 backdrop-blur-sm border border-white/20 px-3 py-1.5 rounded-lg flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-amber-300" />
                       <div>
-                        <span className="text-gray-200 font-medium">{ob.title}:</span>{' '}
-                        <span className="text-white font-bold">{ob.name}</span>
+                        <span className="text-gray-200 font-medium">{getOfficeBearerTitle(ob.title, currentLang, ob.titleTamil)}:</span>{' '}
+                        <span className="text-white font-bold">{getOfficeBearerName(ob.name, currentLang, ob.nameTamil)}</span>
                       </div>
                     </div>
                   ))}
@@ -102,7 +128,9 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
 
               <div className="lg:col-span-4 text-left lg:text-right space-y-3">
                 <div className="inline-block bg-black/30 backdrop-blur-sm border border-white/20 rounded-xl px-5 py-3">
-                  <p className="text-xs text-gray-200">Total Active Wing Members</p>
+                  <p className="text-xs text-gray-200">
+                    {currentLang === 'ta' ? 'மொத்த செயலில் உள்ள பாசறை உறுப்பினர்கள்' : 'Total Active Wing Members'}
+                  </p>
                   <p className="text-2xl font-extrabold text-white">{selectedWing.memberCount.toLocaleString()}</p>
                 </div>
                 <div>
@@ -145,7 +173,7 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
                 <div className="h-40 relative overflow-hidden bg-slate-200 dark:bg-slate-800">
                   <img
                     src={wing.image || '/hero-temple.jpg'}
-                    alt={wing.name}
+                    alt={currentLang === 'ta' ? wing.nameTamil : wing.name}
                     className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
@@ -153,21 +181,18 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
                   {/* Category & Members Overlay */}
                   <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider bg-[#8B1E26] text-white px-2.5 py-1 rounded-full shadow">
-                      {wing.category}
+                      {getWingCategoryLabel(wing.category, currentLang, wing.categoryTamil)}
                     </span>
                     <span className="text-[10px] font-bold bg-black/60 backdrop-blur-sm text-yellow-300 px-2 py-0.5 rounded-full border border-yellow-400/30">
-                      {wing.memberCount.toLocaleString()} members
+                      {wing.memberCount.toLocaleString()} {currentLang === 'ta' ? 'உறுப்பினர்கள்' : 'members'}
                     </span>
                   </div>
 
                   {/* Title on Image */}
                   <div className="absolute bottom-2 left-3 right-3">
                     <h4 className="font-extrabold text-base text-white drop-shadow-md line-clamp-1 font-heading">
-                      {wing.nameTamil}
+                      {currentLang === 'ta' ? wing.nameTamil : wing.name}
                     </h4>
-                    <p className="text-xs font-semibold text-yellow-300 drop-shadow">
-                      {wing.name}
-                    </p>
                   </div>
                 </div>
                 
@@ -177,7 +202,7 @@ export const PasaraiGrid: React.FC<PasaraiGridProps> = ({
                   </p>
 
                   <div className="pt-2 border-t border-slate-100 dark:border-gray-800 flex items-center justify-between text-xs">
-                    <span className="text-slate-500 dark:text-slate-400 font-medium">Wing #{wing.id}</span>
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">{formatWingId(wing.id)}</span>
                     <ChevronRight className={`w-4 h-4 ${isSelected ? 'text-[#8B1E26] dark:text-yellow-400 font-bold' : 'text-slate-400'}`} />
                   </div>
                 </div>

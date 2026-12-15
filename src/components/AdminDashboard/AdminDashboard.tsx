@@ -80,6 +80,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Form Modal States for District Admin Creation
   const [isAddAdminOpen, setIsAddAdminOpen] = useState(false);
+  const [adminCreateError, setAdminCreateError] = useState('');
+  const [createdAdminPreview, setCreatedAdminPreview] = useState<AdminAccount | null>(null);
   const [newAdmin, setNewAdmin] = useState({
     name: '',
     username: '',
@@ -193,13 +195,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     refreshAllData();
   }, []);
 
+  const canApproveMember = (member: MemberApplication) =>
+    isDistrictAdmin && adminDistrict.toLowerCase() === String(member.district || '').toLowerCase();
+
   const handleApprove = async (appId: string) => {
+    const targetMember = membersList.find(m => m.id === appId);
+    if (!isDistrictAdmin || (targetMember && !canApproveMember(targetMember))) {
+      setToastMessage(`⛔ Super Admin cannot approve members. Only ${targetMember?.district || 'the member\'s'} District Admin can approve.`);
+      return;
+    }
+
     try {
-      const res = await api.approveMember(appId);
+      const res = await api.approveMember(appId, {
+        adminId: currentAdmin?.id,
+        adminRole: adminRole,
+        adminDistrict: adminDistrict
+      });
       setToastMessage(`✓ உறுப்பினர் விண்ணப்பம் அங்கீகரிக்கப்பட்டது! ID: ${res.member.membershipNumber}. Database இல் சேமிக்கப்பட்டது.`);
       await refreshAllData();
       setInspectMember(null);
     } catch (err: any) {
+      if (err?.status === 400 || err?.status === 403) {
+        setToastMessage(`⛔ ${err.message}`);
+        return;
+      }
       const updated = approveMemberApplication(appId);
       if (updated) {
         setToastMessage(`✓ உறுப்பினர் விண்ணப்பம் அங்கீகரிக்கப்பட்டது! ID: ${updated.membershipNumber}`);
@@ -210,15 +229,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleReject = async (appId: string) => {
+    const targetMember = membersList.find(m => m.id === appId);
+    if (!isDistrictAdmin || (targetMember && !canApproveMember(targetMember))) {
+      setToastMessage(`⛔ Super Admin cannot reject members. Only ${targetMember?.district || 'the member\'s'} District Admin can reject.`);
+      return;
+    }
+
     const reason = rejectionReason || window.prompt('Enter reason for rejection / நிராகரிப்பதற்கான காரணம்:', 'Incomplete documents / ஆவணங்கள் முழுமையாக இல்லை');
     if (!reason) return;
     try {
-      await api.rejectMember(appId, reason);
+      await api.rejectMember(appId, reason, {
+        adminId: currentAdmin?.id,
+        adminRole: adminRole,
+        adminDistrict: adminDistrict
+      });
       setToastMessage(`விண்ணப்பம் நிராகரிக்கப்பட்டது & Database இல் புதுப்பிக்கப்பட்டது.`);
       await refreshAllData();
       setInspectMember(null);
       setRejectionReason('');
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.status === 400 || err?.status === 403) {
+        setToastMessage(`⛔ ${err.message}`);
+        return;
+      }
       rejectMemberApplication(appId, reason);
       await refreshAllData();
       setInspectMember(null);
@@ -243,23 +276,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAdmin.name || !newAdmin.username || !newAdmin.password) return;
+    setAdminCreateError('');
+    const cleanUsername = newAdmin.username.toLowerCase().trim();
+    const payload = {
+      name: newAdmin.name.trim(),
+      username: cleanUsername,
+      password: newAdmin.password,
+      role: newAdmin.role,
+      district: newAdmin.district
+    };
+
     try {
-      await api.createAdmin({
-        name: newAdmin.name,
-        username: newAdmin.username.toLowerCase().trim(),
-        password: newAdmin.password,
-        role: newAdmin.role,
-        district: newAdmin.district
-      });
-      setToastMessage('புதிய நிர்வாகி கணக்கு Database இல் உருவாக்கப்பட்டது.');
-    } catch (err) {
-      addAdminAccount({
-        name: newAdmin.name,
-        username: newAdmin.username.toLowerCase().trim(),
-        password: newAdmin.password,
-        role: newAdmin.role,
-        district: newAdmin.district
-      });
+      const created = await api.createAdmin(payload);
+      setCreatedAdminPreview({ ...created, password: created.password || payload.password });
+      setToastMessage(`புதிய மாவட்ட நிர்வாகி (${created.district}) உருவாக்கப்பட்டார். Username: ${created.username} | Password: ${created.password || payload.password}`);
+    } catch (err: any) {
+      if (err?.status === 400) {
+        setAdminCreateError(err.message);
+        return;
+      }
+      const createdLocal = addAdminAccount(payload);
+      setCreatedAdminPreview(createdLocal);
+      setToastMessage(`புதிய மாவட்ட நிர்வாகி (${createdLocal.district}) உருவாக்கப்பட்டார்.`);
     }
     await refreshAllData();
     setIsAddAdminOpen(false);
@@ -295,6 +333,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     await refreshAllData();
     setIsAddEventOpen(false);
+    setNewEvent({
+      title: '',
+      titleTamil: '',
+      date: new Date().toISOString().split('T')[0],
+      time: '10:00 AM',
+      venue: 'Sangam Auditorium',
+      district: isDistrictAdmin ? adminDistrict : 'Chennai',
+      description: '',
+      registrationFee: 0,
+      maxParticipants: 500,
+      bannerUrl: 'https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&w=600&q=80'
+    });
   };
 
   const handleDeleteEvent = async (id: string) => {
@@ -430,6 +480,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleEventBannerUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setNewEvent(prev => ({ ...prev, bannerUrl: reader.result as string }));
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleWingImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setNewWing(prev => ({ ...prev, img: reader.result as string }));
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
   // Wings (Pasarai) Handlers
   const handleCreateWing = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -460,6 +532,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       description: newWing.description || `${newWing.name} dedicated to Tamil Sangam initiatives.`,
       descriptionTamil: newWing.descriptionTamil || `${newWing.nameTamil} தமிழ் சங்கத்தின் பிரத்யேகப் பிரிவு.`,
       icon: 'Shield',
+      image: newWing.img,
       memberCount: Number(newWing.memberCount) || 100,
       officeBearers
     };
@@ -502,7 +575,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleResolveContact = async (id: string) => {
     try {
       await api.resolveContactMessage(id);
-      setToastMessage('தகவல் தொடர்பு செய்தி தீர்க்கப்பட்டதாக குறிக்கப்பட்டது.');
+      setToastMessage('தகவல் தொடர்பு செய்தி தீர்க்கப்பட்டது & பயனருக்கு அறிவிப்பு அனுப்பப்பட்டது.');
       await refreshAllData();
     } catch (err) {
       console.error('Failed to resolve contact message:', err);
@@ -885,7 +958,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         onClick={() => setInspectMember(m)}
                         className="bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold px-3.5 py-1.5 rounded-lg text-xs cursor-pointer shadow-sm hover:shadow transition-all"
                       >
-                        Inspect / Verify
+                        {canApproveMember(m) ? 'Inspect / Verify' : 'View Details'}
                       </button>
                     </td>
                   </tr>
@@ -937,9 +1010,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onClick={() => setInspectMember(app)}
                     className="flex-1 bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-2.5 rounded-lg text-xs uppercase tracking-wide cursor-pointer text-center shadow transition-all"
                   >
-                    Inspect Aadhaar & Verify
+                    {canApproveMember(app) ? 'Inspect Aadhaar & Verify' : 'View Details (Read-Only)'}
                   </button>
-                  {isDistrictAdmin ? (
+                  {canApproveMember(app) ? (
                     <button
                       onClick={() => handleApprove(app.id)}
                       className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-4 py-2.5 rounded-lg text-xs cursor-pointer shadow"
@@ -949,7 +1022,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ) : (
                     <span className="bg-slate-200 dark:bg-gray-800 text-slate-700 dark:text-gray-300 text-[10px] font-extrabold px-3 py-2 rounded-lg border border-slate-300 dark:border-gray-700 inline-flex items-center gap-1" title={`Only ${app.district} District Admin can approve`}>
                       <Lock className="w-3 h-3 text-slate-600" />
-                      <span>{app.district} Admin Approval Required</span>
+                      <span>{app.district} District Admin Only</span>
                     </span>
                   )}
                 </div>
@@ -974,13 +1047,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <button
-              onClick={() => setIsAddAdminOpen(true)}
+              onClick={() => { setAdminCreateError(''); setIsAddAdminOpen(true); }}
               className="bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold px-4 py-2.5 rounded-xl text-xs flex items-center gap-2 shadow cursor-pointer uppercase tracking-wider transition-all"
             >
               <UserPlus className="w-4 h-4 text-amber-300" />
               <span>+ Create District Admin</span>
             </button>
           </div>
+
+          {createdAdminPreview && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-400 rounded-xl p-4 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-extrabold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" /> District Admin Created / மாவட்ட நிர்வாகி விவரங்கள்
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCreatedAdminPreview(null)}
+                  className="text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 bg-white dark:bg-slate-900 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                <div><span className="text-slate-500 block text-[10px]">Admin ID</span><strong className="font-mono text-[#8B1E26] dark:text-amber-400">{createdAdminPreview.id}</strong></div>
+                <div><span className="text-slate-500 block text-[10px]">Name</span><strong>{createdAdminPreview.name}</strong></div>
+                <div><span className="text-slate-500 block text-[10px]">District</span><strong>{createdAdminPreview.district}</strong></div>
+                <div><span className="text-slate-500 block text-[10px]">Username</span><strong className="font-mono">{createdAdminPreview.username}</strong></div>
+                <div><span className="text-slate-500 block text-[10px]">Password (Visible)</span><strong className="font-mono text-emerald-700 dark:text-emerald-300">{createdAdminPreview.password}</strong></div>
+              </div>
+            </div>
+          )}
 
           <div className="overflow-x-auto border border-slate-200 dark:border-gray-800 rounded-xl shadow-sm">
             <table className="w-full text-left text-xs">
@@ -989,6 +1086,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="p-3">Admin ID</th>
                   <th className="p-3">Admin Name</th>
                   <th className="p-3">Username</th>
+                  <th className="p-3">Password / கடவுச்சொல்</th>
                   <th className="p-3">Assigned Role</th>
                   <th className="p-3">Assigned District</th>
                   <th className="p-3">Created Date</th>
@@ -997,10 +1095,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-gray-800 text-slate-800 dark:text-gray-200 font-semibold">
                 {adminAccountsList.map((acc) => (
-                  <tr key={acc.id} className="hover:bg-amber-50/50">
-                    <td className="p-3 font-mono text-amber-700 font-extrabold">{acc.id}</td>
-                    <td className="p-3 font-extrabold text-slate-900">{acc.name}</td>
-                    <td className="p-3 font-mono font-bold text-slate-600">@{acc.username}</td>
+                  <tr key={acc.id} className="hover:bg-amber-50/50 dark:hover:bg-gray-800/40">
+                    <td className="p-3 font-mono text-amber-700 dark:text-amber-400 font-extrabold">{acc.id}</td>
+                    <td className="p-3 font-extrabold text-slate-900 dark:text-white">{acc.name}</td>
+                    <td className="p-3 font-mono font-bold text-slate-600 dark:text-slate-300">{acc.username}</td>
+                    <td className="p-3">
+                      <span className="font-mono font-bold text-slate-900 dark:text-amber-300 bg-amber-50 dark:bg-slate-800 border border-amber-300 dark:border-amber-700 px-2 py-0.5 rounded select-all">
+                        {acc.password || 'p@$$word'}
+                      </span>
+                    </td>
                     <td className="p-3">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-black ${
                         acc.role === 'SUPER_ADMIN' ? 'bg-amber-100 text-amber-900 border border-yellow-400' : 'bg-blue-100 text-blue-900'
@@ -1018,7 +1121,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {acc.role !== 'SUPER_ADMIN' && (
                         <button
                           onClick={() => handleDeleteAdminAccount(acc.id)}
-                          className="text-red-600 hover:text-red-800 font-bold p-1.5 hover:bg-red-50 rounded"
+                          className="text-red-600 hover:text-red-800 font-bold p-1.5 hover:bg-red-50 rounded cursor-pointer"
                           title="Delete Admin Account"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1052,7 +1155,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {eventsList.map((evt) => (
               <div key={evt.id} className="border border-slate-200 dark:border-gray-800 rounded-xl p-4 flex gap-4 bg-slate-50 dark:bg-slate-900">
-                <img src={evt.bannerUrl} alt="" className="w-24 h-24 rounded-lg object-cover shrink-0" />
+                <img src={evt.bannerUrl || '/hero-temple.jpg'} alt={evt.title} className="w-24 h-24 rounded-lg object-cover shrink-0" />
                 <div className="flex-1 space-y-1 text-xs">
                   <span className="bg-[#8B1E26] text-amber-300 font-bold px-2 py-0.5 rounded text-[10px]">
                     {evt.district} District
@@ -1092,7 +1195,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {newsList.map((news) => (
               <div key={news.id} className="border border-slate-200 dark:border-gray-800 rounded-xl p-4 flex gap-4 bg-slate-50 dark:bg-slate-900">
-                <img src={news.imageUrl} alt="" className="w-24 h-24 rounded-lg object-cover shrink-0" />
+                <img src={news.imageUrl || '/hero-temple.jpg'} alt={news.title} className="w-24 h-24 rounded-lg object-cover shrink-0" />
                 <div className="flex-1 space-y-1 text-xs">
                   <span className="bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800 font-bold px-2 py-0.5 rounded text-[10px]">
                     {news.category}
@@ -1355,6 +1458,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               .map((wing) => (
                 <div key={wing.id} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-gray-800 rounded-xl p-5 space-y-4 hover:border-[#8B1E26]/40 transition-all flex flex-col justify-between shadow-sm">
                   <div className="space-y-2">
+                    {wing.image && (
+                      <div className="h-28 w-full rounded-lg overflow-hidden bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-gray-700">
+                        <img src={wing.image} alt={wing.name} className="w-full h-full object-cover" />
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-2">
                       <span className="bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[10px] font-extrabold px-2.5 py-0.5 rounded">
                         {wing.category}
@@ -1932,14 +2040,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* CREATE EVENT MODAL */}
       {isAddEventOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative my-8 text-slate-900">
-            <button onClick={() => setIsAddEventOpen(false)} className="absolute right-4 top-4 text-slate-400 hover:text-slate-700 cursor-pointer">
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget) setIsAddEventOpen(false); }}
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
+        >
+          <div className="bg-white dark:bg-[#1E232B] rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 dark:border-gray-800 relative my-4 sm:my-8 text-slate-900 dark:text-white">
+            <button
+              type="button"
+              onClick={() => setIsAddEventOpen(false)}
+              aria-label="Close Event Modal"
+              className="absolute right-4 top-4 p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-gray-300 hover:text-[#8B1E26] cursor-pointer"
+            >
               <X className="w-5 h-5" />
             </button>
-            <h3 className="text-lg font-extrabold mb-4 border-b pb-2 flex items-center gap-2">
+            <h3 className="text-lg font-extrabold mb-4 border-b border-slate-200 dark:border-gray-800 pb-2 flex items-center gap-2 pr-8 font-heading">
               <Calendar className="w-5 h-5 text-amber-600" />
-              <span>Add Event Listing</span>
+              <span>Add Event Listing / புதிய நிகழ்வு</span>
             </h3>
 
             <form onSubmit={handleCreateEvent} className="space-y-4 text-xs">
@@ -1951,7 +2067,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={newEvent.title}
                   onChange={(e) => setNewEvent({ ...newEvent, title: e.target.value })}
                   placeholder="e.g. State Level Youth Tamil Meet 2026"
-                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -1963,11 +2079,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={newEvent.titleTamil}
                   onChange={(e) => setNewEvent({ ...newEvent, titleTamil: e.target.value })}
                   placeholder="எ.கா. மாநில இளைஞர் தமிழ் மாநாடு 2026"
-                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold mb-1">Event Date *</label>
                   <input
@@ -1975,7 +2091,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     required
                     value={newEvent.date}
                     onChange={(e) => setNewEvent({ ...newEvent, date: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold mb-1">Time *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newEvent.time}
+                    onChange={(e) => setNewEvent({ ...newEvent, time: e.target.value })}
+                    placeholder="10:00 AM"
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -1985,7 +2113,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     disabled={isDistrictAdmin}
                     value={newEvent.district}
                     onChange={(e) => setNewEvent({ ...newEvent, district: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                    className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
                   >
                     {TN_DISTRICTS.map(d => (
                       <option key={d.id} value={d.name}>{d.name}</option>
@@ -2001,7 +2129,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   required
                   value={newEvent.venue}
                   onChange={(e) => setNewEvent({ ...newEvent, venue: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -2013,16 +2141,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={newEvent.description}
                   onChange={(e) => setNewEvent({ ...newEvent, description: e.target.value })}
                   placeholder="Event details..."
-                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
                 />
               </div>
 
-              <button
-                type="submit"
-                className="w-full bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3 rounded-xl uppercase tracking-wider text-xs shadow-md cursor-pointer transition-all"
-              >
-                PUBLISH EVENT LISTING
-              </button>
+              <div className="space-y-2">
+                <label className="block font-bold">Event Banner Image (Upload or URL)</label>
+                <label className="flex items-center justify-center gap-2 px-3 py-2.5 bg-amber-50 dark:bg-slate-800 border-2 border-dashed border-amber-400 rounded-lg cursor-pointer hover:bg-amber-100/60 transition-colors">
+                  <Upload className="w-4 h-4 text-[#8B1E26] dark:text-amber-400" />
+                  <span className="font-bold text-slate-800 dark:text-gray-200">Upload Event Image From Device</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleEventBannerUpload}
+                    className="hidden"
+                  />
+                </label>
+                <input
+                  type="text"
+                  placeholder="Or enter event banner image URL (https://...)"
+                  value={newEvent.bannerUrl}
+                  onChange={(e) => setNewEvent({ ...newEvent, bannerUrl: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
+                />
+                {newEvent.bannerUrl && (
+                  <div className="relative rounded-lg overflow-hidden border border-amber-400 max-h-36 bg-slate-100">
+                    <img src={newEvent.bannerUrl} alt="Event Banner Preview" className="max-h-36 w-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setNewEvent({ ...newEvent, bannerUrl: '' })}
+                      className="absolute top-1.5 right-1.5 bg-black/70 text-white text-[10px] font-bold px-2 py-0.5 rounded cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddEventOpen(false)}
+                  className="w-1/3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-gray-200 font-bold py-3 rounded-xl uppercase tracking-wider text-xs border border-slate-300 dark:border-gray-700 cursor-pointer transition-all"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="w-2/3 bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3 rounded-xl uppercase tracking-wider text-xs shadow-md cursor-pointer transition-all"
+                >
+                  PUBLISH EVENT LISTING
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -2164,6 +2334,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </h3>
 
             <form onSubmit={handleCreateAdmin} className="space-y-4 text-xs">
+              {adminCreateError && (
+                <div className="bg-red-50 border border-red-300 text-red-700 p-2.5 rounded-lg font-bold">
+                  {adminCreateError}
+                </div>
+              )}
               <div>
                 <label className="block font-bold mb-1">Admin Full Name *</label>
                 <input
@@ -2189,14 +2364,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div>
-                <label className="block font-bold mb-1">Password *</label>
+                <label className="block font-bold mb-1">Password (Visible) *</label>
                 <input
-                  type="password"
+                  type="text"
                   required
                   value={newAdmin.password}
                   onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
-                  placeholder="Password..."
-                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                  placeholder="Enter visible password..."
+                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold font-mono"
                 />
               </div>
 
@@ -2348,12 +2523,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* ADD PASARAI WING MODAL */}
       {isAddWingOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white dark:bg-[#1E232B] rounded-2xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200 dark:border-gray-800 relative my-8 text-slate-900 dark:text-white">
-            <button onClick={() => setIsAddWingOpen(false)} className="absolute right-4 top-4 text-slate-400 hover:text-slate-700 dark:hover:text-gray-200 cursor-pointer">
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget) setIsAddWingOpen(false); }}
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm overflow-y-auto"
+        >
+          <div className="bg-white dark:bg-[#1E232B] rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 sm:p-8 shadow-2xl border border-slate-200 dark:border-gray-800 relative my-4 sm:my-8 text-slate-900 dark:text-white">
+            <button
+              type="button"
+              onClick={() => setIsAddWingOpen(false)}
+              aria-label="Close Wing Modal"
+              className="absolute right-4 top-4 p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-gray-300 hover:text-[#8B1E26] cursor-pointer"
+            >
               <X className="w-5 h-5" />
             </button>
-            <h3 className="text-xl font-extrabold mb-4 border-b border-slate-200 dark:border-gray-800 pb-2 flex items-center gap-2 font-heading">
+            <h3 className="text-xl font-extrabold mb-4 border-b border-slate-200 dark:border-gray-800 pb-2 flex items-center gap-2 pr-8 font-heading">
               <Layers className="w-5 h-5 text-[#8B1E26] dark:text-amber-400" />
               <span>Create New Pasarai Wing / புதிய பாசறை உருவாக்குதல்</span>
             </h3>
@@ -2436,6 +2619,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
+              {/* Wing Banner / Cover Image Upload */}
+              <div className="space-y-2">
+                <label className="block font-bold">Wing Image (Upload or URL)</label>
+                <label className="flex items-center justify-center gap-2 px-3 py-2.5 bg-amber-50 dark:bg-slate-800 border-2 border-dashed border-amber-400 rounded-lg cursor-pointer hover:bg-amber-100/50 transition-colors">
+                  <Upload className="w-4 h-4 text-[#8B1E26] dark:text-amber-400" />
+                  <span className="font-bold text-slate-800 dark:text-gray-200">Upload Wing Image From Device</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleWingImageUpload}
+                    className="hidden"
+                  />
+                </label>
+                <input
+                  type="text"
+                  placeholder="Or enter wing image URL (https://...)"
+                  value={newWing.img}
+                  onChange={(e) => setNewWing({ ...newWing, img: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-slate-900 dark:text-white"
+                />
+                {newWing.img && (
+                  <div className="relative rounded-lg overflow-hidden border border-amber-400 max-h-36 bg-slate-100">
+                    <img src={newWing.img} alt="Wing Preview" className="max-h-36 w-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setNewWing({ ...newWing, img: '' })}
+                      className="absolute top-1.5 right-1.5 bg-black/70 text-white text-[10px] font-bold px-2 py-0.5 rounded cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* Office Bearers Input */}
               <div className="bg-amber-50/70 dark:bg-gray-800/70 p-3 rounded-xl border border-amber-200 dark:border-gray-700 space-y-3">
                 <span className="font-extrabold text-xs text-[#8B1E26] dark:text-amber-400 block">
@@ -2477,12 +2694,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <button
-                type="submit"
-                className="w-full bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3 rounded-xl uppercase tracking-wider text-xs shadow-md transition-all cursor-pointer mt-2"
-              >
-                CREATE PASARAI WING / பாசறை உருவாக்குக
-              </button>
+              <div className="flex items-center gap-3 mt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddWingOpen(false)}
+                  className="w-1/3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-gray-200 font-bold py-3 rounded-xl uppercase tracking-wider text-xs border border-slate-300 dark:border-gray-700 transition-all cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="w-2/3 bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold py-3 rounded-xl uppercase tracking-wider text-xs shadow-md transition-all cursor-pointer"
+                >
+                  CREATE PASARAI WING / பாசறை உருவாக்குக
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -2549,22 +2775,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {/* Approval & Delete Actions */}
               <div className="pt-4 border-t border-slate-200 space-y-3">
                 {inspectMember.status === 'PENDING' && (
-                  <div className="flex flex-col gap-2">
-                    <button
-                      onClick={() => handleApprove(inspectMember.id)}
-                      className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-3.5 rounded-xl uppercase tracking-wider cursor-pointer shadow-lg flex items-center justify-center gap-2 text-xs sm:text-sm transition-all"
-                    >
-                      <CheckCircle2 className="w-5 h-5 text-amber-300" />
-                      <span>APPROVE APPLICATION & ASSIGN MEMBERSHIP ID ({isSuperAdmin ? 'State HQ Super Admin' : `${inspectMember.district} District Admin`})</span>
-                    </button>
-                    <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
-                      Approving immediately updates SQLite database, assigns next sequential membership ID, and dispatches SMS notification to the member.
-                    </p>
-                  </div>
+                  canApproveMember(inspectMember) ? (
+                    <div className="flex flex-col gap-2">
+                      <button
+                        onClick={() => handleApprove(inspectMember.id)}
+                        className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-3.5 rounded-xl uppercase tracking-wider cursor-pointer shadow-lg flex items-center justify-center gap-2 text-xs sm:text-sm transition-all"
+                      >
+                        <CheckCircle2 className="w-5 h-5 text-amber-300" />
+                        <span>APPROVE APPLICATION & ASSIGN MEMBERSHIP ID ({inspectMember.district} District Admin)</span>
+                      </button>
+                      <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
+                        Approving immediately updates SQLite database, assigns next sequential membership ID, and dispatches SMS notification to the member.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="bg-amber-50 border border-amber-300 text-amber-900 p-3.5 rounded-xl flex items-center gap-2.5 text-xs font-bold">
+                      <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Super Admin cannot approve or reject members. Only the <strong>{inspectMember.district} District Admin</strong> can accept and verify this application.
+                      </span>
+                    </div>
+                  )
                 )}
 
                 <div className="flex items-center justify-between gap-2 pt-2">
-                  {inspectMember.status === 'PENDING' && (
+                  {inspectMember.status === 'PENDING' && canApproveMember(inspectMember) && (
                     <button
                       onClick={() => handleReject(inspectMember.id)}
                       className="bg-amber-600 hover:bg-amber-500 text-white font-bold py-2 px-4 rounded text-xs cursor-pointer"

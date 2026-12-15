@@ -14,6 +14,9 @@ import {
   notifyMembershipApproval, 
   notifyMembershipRejection, 
   notifyDonation,
+  notifyContactResolved,
+  notifyMemberLogin,
+  notifyEventRegistration,
   getSetting,
   setSetting
 } from './notificationService.js';
@@ -255,7 +258,7 @@ app.post('/api/auth/verify-otp', (req, res) => {
 });
 
 // Step 3: Member Login with OTP
-app.post('/api/auth/member-login', (req, res) => {
+app.post('/api/auth/member-login', async (req, res) => {
   try {
     const { mobile, otp } = req.body;
     if (!mobile) {
@@ -286,6 +289,8 @@ app.post('/api/auth/member-login', (req, res) => {
         error: 'உறுப்பினர் கணக்கு காணப்படவில்லை. தயவுசெய்து முதலில் உறுப்பினர் சேர்க்கையில் இணையவும். / Member account not found. Please join Tamil Sangam first.'
       });
     }
+
+    await notifyMemberLogin({ member });
 
     res.json({
       success: true,
@@ -384,11 +389,15 @@ app.get('/api/members/:id', (req, res) => {
 });
 
 // Create new Member Application (after payment)
-app.post('/api/members', (req, res) => {
+app.post('/api/members', async (req, res) => {
   try {
     const appData = req.body;
     const id = `APP-${Date.now().toString().slice(-4)}`;
     const today = new Date().toISOString().split('T')[0];
+
+    if (!appData.paymentTransactionId || !(Number(appData.paymentAmount) > 0)) {
+      return res.status(400).json({ error: 'Payment must be completed before membership registration can be submitted.' });
+    }
 
     // NOTE: ID Card Number (membershipNumber) is ONLY generated when Admin approves!
     // On payment success, status is PENDING and sent to Admin's pending review list.
@@ -448,7 +457,7 @@ app.post('/api/members', (req, res) => {
     const created = db.prepare('SELECT * FROM members WHERE id = ?').get(id);
 
     // Trigger Payment Confirmation Email & SMS to User AND Alert to Admin
-    notifyMembershipPayment({
+    await notifyMembershipPayment({
       member: created,
       amount: created.paymentAmount,
       paymentMethod: created.paymentMethod,
@@ -457,7 +466,7 @@ app.post('/api/members', (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: 'Payment confirmed. Application submitted to Admin for approval.',
+      message: 'Payment confirmed. Application submitted to District Admin for approval.',
       member: created
     });
   } catch (err) {
@@ -466,13 +475,57 @@ app.post('/api/members', (req, res) => {
   }
 });
 
+// Helper to verify ONLY the member's District Admin can approve/reject (Super Admin cannot)
+function verifyDistrictAdminPermission(req, member) {
+  const { adminId, adminRole, adminDistrict } = req.body || {};
+  let resolvedRole = adminRole;
+  let resolvedDistrict = adminDistrict;
+
+  if (adminId) {
+    const dbAdmin = db.prepare('SELECT role, district FROM admins WHERE id = ?').get(adminId);
+    if (dbAdmin) {
+      resolvedRole = dbAdmin.role;
+      resolvedDistrict = dbAdmin.district;
+    }
+  }
+
+  if (resolvedRole === 'SUPER_ADMIN' || (resolvedRole && resolvedRole !== 'DISTRICT_ADMIN')) {
+    return {
+      allowed: false,
+      status: 403,
+      error: `Super Admin cannot approve or reject members. Only the ${member.district} District Admin can review and approve this application.`
+    };
+  }
+
+  if (resolvedRole === 'DISTRICT_ADMIN') {
+    if (!resolvedDistrict || resolvedDistrict.toLowerCase() !== String(member.district || '').toLowerCase()) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `Access denied: Only ${member.district} District Admin can approve or reject members from ${member.district}.`
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
 // Admin approves Member Application
-app.put('/api/members/:id/approve', (req, res) => {
+app.put('/api/members/:id/approve', async (req, res) => {
   try {
     const memberId = req.params.id;
     const member = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
     if (!member) {
       return res.status(404).json({ error: 'Member not found' });
+    }
+
+    const perm = verifyDistrictAdminPermission(req, member);
+    if (!perm.allowed) {
+      return res.status(perm.status).json({ error: perm.error });
+    }
+
+    if (!member.paymentTransactionId || !(Number(member.paymentAmount) > 0)) {
+      return res.status(400).json({ error: 'Member payment has not been completed yet. Verification requires payment completion first.' });
     }
 
     // Generate Sequential Membership Number
@@ -511,7 +564,7 @@ app.put('/api/members/:id/approve', (req, res) => {
     const approvedMember = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
 
     // Trigger Approval Notification & SMS / WhatsApp to User
-    notifyMembershipApproval({ member: approvedMember });
+    await notifyMembershipApproval({ member: approvedMember });
 
     res.json({
       success: true,
@@ -525,14 +578,19 @@ app.put('/api/members/:id/approve', (req, res) => {
 });
 
 // Admin rejects Member Application
-app.put('/api/members/:id/reject', (req, res) => {
+app.put('/api/members/:id/reject', async (req, res) => {
   try {
     const memberId = req.params.id;
-    const { reason = 'Incomplete documentation' } = req.body;
+    const { reason = 'Incomplete documentation' } = req.body || {};
 
     const member = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
     if (!member) {
       return res.status(404).json({ error: 'Member not found' });
+    }
+
+    const perm = verifyDistrictAdminPermission(req, member);
+    if (!perm.allowed) {
+      return res.status(perm.status).json({ error: perm.error });
     }
 
     db.prepare(`
@@ -546,7 +604,7 @@ app.put('/api/members/:id/reject', (req, res) => {
     const rejectedMember = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
 
     // Trigger Rejection Notification & Message
-    notifyMembershipRejection({ member: rejectedMember, reason });
+    await notifyMembershipRejection({ member: rejectedMember, reason });
 
     res.json({
       success: true,
@@ -585,7 +643,7 @@ app.get('/api/donations', (req, res) => {
   }
 });
 
-app.post('/api/donations', (req, res) => {
+app.post('/api/donations', async (req, res) => {
   try {
     const data = req.body;
     const donCount = db.prepare('SELECT COUNT(*) as count FROM donations').get().count + 1;
@@ -617,7 +675,7 @@ app.post('/api/donations', (req, res) => {
     const donation = db.prepare('SELECT * FROM donations WHERE id = ?').get(id);
 
     // Trigger Notification & Messages to Donor AND Admin
-    notifyDonation({ donation });
+    await notifyDonation({ donation });
 
     res.status(201).json({
       success: true,
@@ -681,6 +739,66 @@ app.delete('/api/events/:id', (req, res) => {
   } catch (err) {
     console.error('Error deleting event:', err);
     res.status(500).json({ error: 'Failed to delete event' });
+  }
+});
+
+// Register for an Event & notify user
+app.post('/api/events/:id/register', async (req, res) => {
+  try {
+    const eventId = req.params.id;
+    const data = req.body || {};
+    const cleanMobile = String(data.memberMobile || '').replace(/\D/g, '').slice(-10);
+    if (!data.memberName || cleanMobile.length !== 10) {
+      return res.status(400).json({ error: 'Name and valid 10-digit mobile number are required for event registration' });
+    }
+
+    const event = db.prepare('SELECT * FROM events WHERE id = ?').get(eventId) || {
+      id: eventId,
+      title: data.eventTitle || 'Tamil Sangam Event',
+      titleTamil: data.eventTitleTamil || data.eventTitle || 'தமிழ் சங்க நிகழ்வு',
+      date: data.eventDate || new Date().toISOString().split('T')[0],
+      venue: data.eventVenue || 'Tamil Nadu',
+      district: data.district || 'Chennai',
+      registrationFee: Number(data.amountPaid) || 0,
+    };
+
+    const regId = `EVREG-${Date.now().toString().slice(-6)}`;
+    const regDate = new Date().toISOString().split('T')[0];
+    const qrCode = `EVENT-VERIFIED|${regId}|${event.id}|${cleanMobile}`;
+
+    db.prepare(`
+      INSERT INTO event_registrations (
+        id, eventId, eventTitle, memberName, memberMobile, memberEmail, district, ticketsCount, amountPaid, registrationDate, qrCode
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      regId,
+      event.id,
+      event.title,
+      String(data.memberName).trim(),
+      cleanMobile,
+      String(data.memberEmail || '').trim(),
+      data.district || event.district || 'Chennai',
+      Number(data.ticketsCount) || 1,
+      Number(data.amountPaid ?? event.registrationFee ?? 0),
+      regDate,
+      qrCode
+    );
+
+    db.prepare('UPDATE events SET registeredCount = COALESCE(registeredCount, 0) + 1 WHERE id = ?').run(event.id);
+
+    const registration = db.prepare('SELECT * FROM event_registrations WHERE id = ?').get(regId);
+    await notifyEventRegistration({ event, registration });
+
+    const updatedEvent = db.prepare('SELECT * FROM events WHERE id = ?').get(event.id);
+    res.status(201).json({
+      success: true,
+      message: 'Event registration confirmed and notification sent to user',
+      registration,
+      event: updatedEvent || event
+    });
+  } catch (err) {
+    console.error('Error registering for event:', err);
+    res.status(500).json({ error: 'Failed to register for event' });
   }
 });
 
@@ -781,7 +899,7 @@ app.delete('/api/certificates/:id', (req, res) => {
 
 app.get('/api/admins', (req, res) => {
   try {
-    const admins = db.prepare('SELECT id, name, username, role, district, createdAt FROM admins ORDER BY createdAt ASC').all();
+    const admins = db.prepare('SELECT id, name, username, password, role, district, createdAt FROM admins ORDER BY createdAt ASC').all();
     res.json(admins);
   } catch (err) {
     console.error('Error fetching admins:', err);
@@ -792,6 +910,12 @@ app.get('/api/admins', (req, res) => {
 app.post('/api/admins', (req, res) => {
   try {
     const data = req.body;
+    const cleanUsername = String(data.username || '').toLowerCase().trim();
+    const existing = db.prepare('SELECT id FROM admins WHERE LOWER(username) = ?').get(cleanUsername);
+    if (existing) {
+      return res.status(400).json({ error: 'Username already exists. Please choose another username.' });
+    }
+
     const id = `ADMIN-${Date.now().toString().slice(-4)}`;
     const today = new Date().toISOString().split('T')[0];
 
@@ -799,12 +923,12 @@ app.post('/api/admins', (req, res) => {
       INSERT INTO admins (id, name, username, password, role, district, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
-      id, data.name, data.username.toLowerCase().trim(),
+      id, data.name, cleanUsername,
       data.password, data.role || 'DISTRICT_ADMIN',
       data.district || 'Chennai', today
     );
 
-    const admin = db.prepare('SELECT id, name, username, role, district, createdAt FROM admins WHERE id = ?').get(id);
+    const admin = db.prepare('SELECT id, name, username, password, role, district, createdAt FROM admins WHERE id = ?').get(id);
     res.status(201).json(admin);
   } catch (err) {
     console.error('Error adding admin:', err);
@@ -896,7 +1020,7 @@ app.delete('/api/gallery/:id', (req, res) => {
 
 app.get('/api/pasarai', (req, res) => {
   try {
-    const rows = db.prepare('SELECT * FROM pasarai').all();
+    const rows = db.prepare('SELECT * FROM pasarai ORDER BY id ASC').all();
     const wings = rows.map(r => ({
       ...r,
       officeBearers: r.officeBearers ? JSON.parse(r.officeBearers) : []
@@ -905,6 +1029,22 @@ app.get('/api/pasarai', (req, res) => {
   } catch (err) {
     console.error('Error fetching pasarai:', err);
     res.status(500).json({ error: 'Failed to fetch pasarai' });
+  }
+});
+
+app.get('/api/pasarai/:id', (req, res) => {
+  try {
+    const row = db.prepare('SELECT * FROM pasarai WHERE id = ?').get(req.params.id);
+    if (!row) {
+      return res.status(404).json({ error: 'Pasarai wing not found' });
+    }
+    res.json({
+      ...row,
+      officeBearers: row.officeBearers ? JSON.parse(row.officeBearers) : []
+    });
+  } catch (err) {
+    console.error('Error fetching pasarai wing:', err);
+    res.status(500).json({ error: 'Failed to fetch pasarai wing' });
   }
 });
 
@@ -946,16 +1086,23 @@ app.delete('/api/pasarai/:id', (req, res) => {
 
 app.get('/api/notifications', (req, res) => {
   try {
-    const { mobile, role } = req.query;
+    const { mobile, email, role } = req.query;
     let query = 'SELECT * FROM notifications WHERE 1=1';
     const params = [];
 
-    if (mobile) {
-      query += " AND (recipientMobile = ? OR recipientMobile IS NULL OR targetRole = 'ALL')";
-      params.push(mobile);
-    }
-
-    if (role) {
+    if (mobile || email) {
+      const conds = [];
+      if (mobile) {
+        conds.push('recipientMobile = ?');
+        params.push(mobile);
+      }
+      if (email) {
+        conds.push('LOWER(recipientEmail) = LOWER(?)');
+        params.push(email);
+      }
+      conds.push("(recipientMobile IS NULL AND recipientEmail IS NULL AND targetRole = 'ALL')");
+      query += ` AND (${conds.join(' OR ')}) AND targetRole != 'ADMIN'`;
+    } else if (role) {
       query += " AND (targetRole = ? OR targetRole = 'ALL')";
       params.push(role);
     }
@@ -1048,11 +1195,20 @@ app.get('/api/contact', (req, res) => {
   }
 });
 
-// Resolve contact message
-app.put('/api/contact/:id/resolve', (req, res) => {
+// Resolve contact message & notify user
+app.put('/api/contact/:id/resolve', async (req, res) => {
   try {
+    const inquiry = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(req.params.id);
+    if (!inquiry) {
+      return res.status(404).json({ error: 'Inquiry not found' });
+    }
+
     db.prepare("UPDATE contact_messages SET status = 'RESOLVED' WHERE id = ?").run(req.params.id);
-    res.json({ success: true, message: 'Inquiry marked as resolved' });
+    const updatedInquiry = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(req.params.id);
+
+    await notifyContactResolved({ inquiry: updatedInquiry || inquiry });
+
+    res.json({ success: true, message: 'Inquiry marked as resolved and notification sent to user', inquiry: updatedInquiry });
   } catch (err) {
     console.error('Error resolving contact message:', err);
     res.status(500).json({ error: 'Failed to resolve inquiry' });
@@ -1129,6 +1285,11 @@ app.get(['/api/messages', '/api/messages/logs'], (req, res) => {
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch message logs' });
   }
+});
+
+// Return clean JSON 404 for unknown API endpoints
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
 });
 
 // Static production assets & SPA fallback

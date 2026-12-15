@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { getNews } from '../services/storageService';
 import type { NewsItem } from '../types';
 import { Calendar, Search, ArrowRight, X } from 'lucide-react';
+import { getNewsText } from '../utils/translations';
 
 interface NewsPageProps {
   currentLang: 'en' | 'ta';
@@ -27,7 +28,8 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentLang }) => {
     const matchesCat = selectedCategory === 'ALL' || item.category === selectedCategory;
     const matchesSearch = item.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
                           item.titleTamil.includes(searchQuery) || 
-                          item.summary.toLowerCase().includes(searchQuery.toLowerCase());
+                          item.summary.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                          getNewsText(item, 'summary', 'ta').includes(searchQuery);
     return matchesCat && matchesSearch;
   });
 
@@ -103,19 +105,20 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentLang }) => {
             </div>
 
             <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white font-heading">
-              {currentLang === 'ta' ? selectedArticle.titleTamil : selectedArticle.title}
+              {getNewsText(selectedArticle, 'title', currentLang)}
             </h2>
-            <h3 className="text-sm font-semibold text-[#8B1E26] dark:text-red-400">
-              {currentLang === 'ta' ? selectedArticle.title : selectedArticle.titleTamil}
-            </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-[#8B1E26] dark:text-red-400" />
               <span>{currentLang === 'ta' ? 'வெளியிடப்பட்ட நாள்: ' : 'Published on: '}{selectedArticle.date}</span>
             </p>
 
             <div className="bg-slate-50 dark:bg-slate-900/60 p-5 rounded-2xl border border-slate-200/80 dark:border-gray-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed space-y-3">
-              <p className="font-bold text-sm text-slate-900 dark:text-white leading-relaxed">{selectedArticle.summary}</p>
-              <p className="leading-relaxed">{selectedArticle.content}</p>
+              <p className="font-bold text-sm text-slate-900 dark:text-white leading-relaxed">
+                {getNewsText(selectedArticle, 'summary', currentLang)}
+              </p>
+              <p className="leading-relaxed">
+                {getNewsText(selectedArticle, 'content', currentLang)}
+              </p>
             </div>
           </div>
         )}
@@ -142,14 +145,11 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentLang }) => {
                     </span>
                   </div>
 
-                  <h3 className="font-extrabold text-base text-slate-900 dark:text-white line-clamp-2 font-heading group-hover:text-[#8B1E26] dark:group-hover:text-red-400 transition-colors">
-                    {currentLang === 'ta' ? item.titleTamil : item.title}
+                  <h3 className="font-extrabold text-base text-slate-900 dark:text-white line-clamp-2 font-heading group-hover:text-[#8B1E26] dark:group-hover:text-red-400 transition-colors mb-2">
+                    {getNewsText(item, 'title', currentLang)}
                   </h3>
-                  <p className="text-xs font-semibold text-[#8B1E26] dark:text-red-400/90 mb-2 line-clamp-1">
-                    {currentLang === 'ta' ? item.title : item.titleTamil}
-                  </p>
                   <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
-                    {item.summary}
+                    {getNewsText(item, 'summary', currentLang)}
                   </p>
                 </div>
 

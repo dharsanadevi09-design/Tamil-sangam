@@ -174,12 +174,12 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
                 <CheckCircle2 className="w-10 h-10" />
               </div>
               <h4 className="text-2xl font-extrabold text-slate-900 dark:text-white font-heading">
-                {currentLang === 'ta' ? 'கட்டணம் வெற்றிகரமாக பெறப்பட்டது!' : 'Payment Verified Successfully!'}
+                {currentLang === 'ta' ? 'கட்டணம் வெற்றிகரமாக பெறப்பட்டது!' : 'Payment Sent & Received!'}
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
                 {currentLang === 'ta'
-                  ? 'உங்களின் உறுப்பினர் சேர்க்கைக் கட்டணம் வெற்றிகரமாக பெறப்பட்டது. உங்களின் உறுப்பினர் தளம் மற்றும் டிஜிட்டல் ID கார்டை இப்போது பார்க்கலாம்.'
-                  : 'Your membership fee has been received and verified. Your Member Dashboard and Digital ID Card are now ready.'}
+                  ? `₹${amount} கட்டணம் செலுத்தப்பட்டதற்கான குறுஞ்செய்தி (SMS / அறிவிப்பு) +91 ${applicationData.mobile} எண்ணிற்கு அனுப்பப்பட்டுள்ளது. ${applicationData.district} மாவட்ட நிர்வாகி ஒப்புதல் அளித்தபின் உறுப்பினர் சரிபார்ப்பு நிறைவடையும்.`
+                  : `Payment confirmation notification has been sent to +91 ${applicationData.mobile}. Your membership will be verified once ${applicationData.district} District Admin approves your application.`}
               </p>
             </div>
 
@@ -230,8 +230,8 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
                 </p>
                 <span>
                   {currentLang === 'ta'
-                    ? `கட்டணம் வெற்றிகரமாக பெறப்பட்டது. உங்களின் தற்காலிக டிஜிட்டல் உறுப்பினர் அடையாள அட்டை உருவாக்கப்பட்டு உறுப்பினர் தளத்தில் இணைக்கப்பட்டுள்ளது. மாநில நிர்வாகி ஒப்புதல் அளித்தவுடன் இறுதி அடையாள அட்டை எண் (+91 ${applicationData.mobile}) SMS மற்றும் மின்னஞ்சல் மூலம் உறுதி செய்யப்படும்.`
-                    : `Payment verified. Your provisional Digital Membership ID Card is now unlocked in your Member Dashboard. Full verification details dispatched to +91 ${applicationData.mobile}.`}
+                    ? `₹${amount} கட்டணம் அனுப்பப்பட்டது குறித்த அறிவிப்பு +91 ${applicationData.mobile} கைபேசிக்கு அனுப்பப்பட்டுள்ளது. ${applicationData.district} மாவட்ட நிர்வாகி ஒப்புதல் அளித்த பின்னரே நீங்கள் அங்கீகரிக்கப்பட்ட உறுப்பினராக (Verified Member) உறுதி செய்யப்படுவீர்கள்.`
+                    : `Payment confirmation SMS/notification has been sent to +91 ${applicationData.mobile}. You will become a verified member with an official Digital ID Card after ${applicationData.district} District Admin approves your paid application.`}
                 </span>
               </div>
             </div>

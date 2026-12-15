@@ -1,25 +1,48 @@
 import React, { useState } from 'react';
 import { TN_DISTRICTS } from '../data/mockData';
+import type { MemberApplication } from '../types';
 import { MapPin, Phone, Send, CheckCircle2, Clock, Zap, Loader2 } from 'lucide-react';
 import { api } from '../services/apiClient';
 import { normalizeDigits } from '../utils/numberUtils';
 
 interface ContactPageProps {
   currentLang: 'en' | 'ta';
+  loggedInMember?: MemberApplication | null;
 }
 
-export const ContactPage: React.FC<ContactPageProps> = ({ currentLang }) => {
-  const [name, setName] = useState('');
-  const [mobile, setMobile] = useState('');
-  const [email, setEmail] = useState('');
-  const [district, setDistrict] = useState(TN_DISTRICTS[2].name);
+export const ContactPage: React.FC<ContactPageProps> = ({ currentLang, loggedInMember }) => {
+  const [name, setName] = useState(
+    loggedInMember
+      ? (currentLang === 'ta' && loggedInMember.nameTamil ? loggedInMember.nameTamil : loggedInMember.fullName)
+      : ''
+  );
+  const [mobile, setMobile] = useState(loggedInMember?.mobile || '');
+  const [email, setEmail] = useState(loggedInMember?.email || '');
+  const [district, setDistrict] = useState(loggedInMember?.district || TN_DISTRICTS[2].name);
   const [message, setMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
 
   const handleAutoFillSample = () => {
-    setName('M. Selvanathan');
+    if (loggedInMember) {
+      setName(
+        currentLang === 'ta' && loggedInMember.nameTamil
+          ? loggedInMember.nameTamil
+          : loggedInMember.fullName
+      );
+      setMobile(loggedInMember.mobile || '');
+      setEmail(loggedInMember.email || '');
+      setDistrict(loggedInMember.district || TN_DISTRICTS[2].name);
+      setMessage(
+        currentLang === 'ta'
+          ? `வணக்கம். நான் ${loggedInMember.district} மாவட்டத்தைச் சேர்ந்த தமிழ் சங்க உறுப்பினர். எங்கள் பகுதி நிகழ்வுகள் குறித்து தகவல் அறிய விரும்புகிறேன்.`
+          : `Greetings. I am a Tamil Sangam member from ${loggedInMember.district} District and would like to inquire about upcoming local activities.`
+      );
+      return;
+    }
+
+    setName(currentLang === 'ta' ? 'எம். செல்வநாதன்' : 'M. Selvanathan');
     setMobile('9876543210');
     setEmail('selvanathan.m@gmail.com');
     setDistrict(TN_DISTRICTS[2].name);
@@ -156,7 +179,11 @@ export const ContactPage: React.FC<ContactPageProps> = ({ currentLang }) => {
                 className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FDF2F2] dark:bg-red-950/50 hover:bg-[#FBE8E8] border border-[#8B1E26]/20 text-[#8B1E26] dark:text-red-300 rounded-full text-[11px] font-bold transition-all shadow-sm cursor-pointer"
               >
                 <Zap className="w-3.5 h-3.5 fill-current text-[#8B1E26] dark:text-red-400" />
-                <span>{currentLang === 'ta' ? 'மாதிரி விவரங்களை நிரப்புக' : 'Auto-fill Demo Details'}</span>
+                <span>
+                  {loggedInMember
+                    ? (currentLang === 'ta' ? 'எனது விவரங்களை நிரப்புக' : 'Auto-fill My Details')
+                    : (currentLang === 'ta' ? 'மாதிரி விவரங்களை நிரப்புக' : 'Auto-fill Demo Details')}
+                </span>
               </button>
             </div>
 
@@ -171,7 +198,9 @@ export const ContactPage: React.FC<ContactPageProps> = ({ currentLang }) => {
                   </p>
                   {submittedId && (
                     <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
-                      {currentLang === 'ta' ? `விசாரணை எண் / Ref ID: ${submittedId}` : `Inquiry Ref ID: ${submittedId}`} (Database Saved)
+                      {currentLang === 'ta'
+                        ? `விசாரணை எண்: ${submittedId} (தரவுத்தளத்தில் சேமிக்கப்பட்டது)`
+                        : `Inquiry Ref ID: ${submittedId} (Database Saved)`}
                     </p>
                   )}
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
@@ -239,7 +268,7 @@ export const ContactPage: React.FC<ContactPageProps> = ({ currentLang }) => {
                 >
                   {TN_DISTRICTS.map(d => (
                     <option key={d.id} value={d.name}>
-                      {currentLang === 'ta' ? `${d.nameTamil} (${d.name})` : `${d.name} (${d.nameTamil})`}
+                      {currentLang === 'ta' ? d.nameTamil : d.name}
                     </option>
                   ))}
                 </select>
@@ -299,9 +328,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ currentLang }) => {
                   <div>
                     <h4 className="font-extrabold text-slate-900 dark:text-white">
                       {currentLang === 'ta' ? d.nameTamil : d.name}
-                      <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 ml-1">
-                        ({currentLang === 'ta' ? d.name : d.nameTamil})
-                      </span>
                     </h4>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
                       {currentLang === 'ta'

@@ -575,8 +575,10 @@ export const INITIAL_EVENTS: EventItem[] = [
     date: '2026-10-15',
     time: '09:30 AM - 05:30 PM',
     venue: 'Kalaivanar Arangam, Wallajah Road, Triplicane, Chennai',
+    venueTamil: 'கலைவாணர் அரங்கம், வாலாஜா சாலை, திருவல்லிக்கேணி, சென்னை',
     district: 'Chennai',
     description: 'A grand day-long convention bringing together scholars, poets, students, and Tamil lovers with debates, research paper presentations, and book launches.',
+    descriptionTamil: 'அறிஞர்கள், கவிஞர்கள், மாணவர்கள் மற்றும் தமிழ் ஆர்வலர்களை ஒன்றிணைத்து விவாதங்கள், ஆய்வுக் கட்டுரை சமர்ப்பிப்புகள் மற்றும் புத்தக வெளியீடுகளுடன் நடைபெறும் மாபெரும் ஒருநாள் மாநாடு.',
     registrationFee: 100,
     maxParticipants: 500,
     registeredCount: 340,
@@ -590,8 +592,10 @@ export const INITIAL_EVENTS: EventItem[] = [
     date: '2026-11-05',
     time: '10:00 AM - 04:00 PM',
     venue: 'Tamukkam Grounds, Madurai',
+    venueTamil: 'தமுக்கம் மைதானம், மதுரை',
     district: 'Madurai',
     description: 'Youth skills exposition, Silambam traditional martial arts tournament, and career guidance sessions for students.',
+    descriptionTamil: 'இளைஞர் திறன் கண்காட்சி, பாரம்பரிய சிலம்பம் தற்காப்புக் கலைப் போட்டி மற்றும் மாணவர்களுக்கான தொழில் வழிகாட்டுதல் அமர்வுகள்.',
     registrationFee: 50,
     maxParticipants: 1000,
     registeredCount: 620,
@@ -608,7 +612,9 @@ export const INITIAL_NEWS: NewsItem[] = [
     category: 'News',
     date: '2026-09-20',
     summary: 'Members across all 38 districts can now complete mobile OTP verification, register online, get Admin approval, and download their official Digital ID card with instant QR code verification.',
-    content: 'Tamil Sangam Tamil Nadu has officially launched its state-of-the-art Digital Portal to streamline online membership, 23 Pasarai wing organization, online donations, and automated PDF receipt dispatch via WhatsApp and Email.'
+    summaryTamil: '38 மாவட்டங்களிலும் உள்ள உறுப்பினர்கள் இப்போது மொபைல் OTP சரிபார்ப்பை முடித்து, ஆன்லைனில் பதிவு செய்து, நிர்வாக ஒப்புதல் பெற்று, உடனடி QR குறியீடு சரிபார்ப்புடன் கூடிய அதிகாரப்பூர்வ டிஜிட்டல் அடையாள அட்டையைப் பதிவிறக்கம் செய்யலாம்.',
+    content: 'Tamil Sangam Tamil Nadu has officially launched its state-of-the-art Digital Portal to streamline online membership, 23 Pasarai wing organization, online donations, and automated PDF receipt dispatch via WhatsApp and Email.',
+    contentTamil: 'தமிழ் சங்கம் தமிழ்நாடு, ஆன்லைன் உறுப்பினர் சேர்க்கை, 23 பாசறைகள் ஒருங்கிணைப்பு, ஆன்லைன் நன்கொடைகள் மற்றும் வாட்ஸ்அப் மற்றும் மின்னஞ்சல் வழியே தானியங்கி PDF ரசீது அனுப்புதலை எளிமைப்படுத்த தனது நவீன டிஜிட்டல் தளத்தை அதிகாரப்பூர்வமாகத் தொடங்கியுள்ளது.'
   },
   {
     id: 'NEWS-4002',
@@ -617,7 +623,9 @@ export const INITIAL_NEWS: NewsItem[] = [
     category: 'Press Release',
     date: '2026-09-15',
     summary: 'Representatives from diaspora Tamil Sangams in Singapore, Malaysia, USA, UK, and Sri Lanka will gather in Madurai for a 3-day cultural celebration.',
-    content: 'The NRI & Diaspora Wing (PAS-17) along with the Art & Culture Wing (PAS-04) will host over 50 international delegations.'
+    summaryTamil: 'சிங்கப்பூர், மலேசியா, அமெரிக்கா, இங்கிலாந்து மற்றும் இலங்கையில் உள்ள புலம்பெயர்ந்த தமிழ் சங்கங்களின் பிரதிநிதிகள் 3 நாள் கலாச்சாரக் கொண்டாட்டத்திற்காக மதுரையில் கூட உள்ளனர்.',
+    content: 'The NRI & Diaspora Wing (PAS-17) along with the Art & Culture Wing (PAS-04) will host over 50 international delegations.',
+    contentTamil: 'வெளிநாடு & புலம்பெயர்ந்தோர் பாசறை மற்றும் கலை & பண்பாட்டு பாசறை இணைந்து 50-க்கும் மேற்பட்ட சர்வதேச பிரதிநிதி குழுக்களை வரவேற்று நடத்த உள்ளன.'
   }
 ];
 
