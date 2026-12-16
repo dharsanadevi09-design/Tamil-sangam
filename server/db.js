@@ -1,26 +1,236 @@
+import 'dotenv/config';
 import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+const { Pool } = pg;
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const dataDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+const DATABASE_URL = process.env.DATABASE_URL?.trim() || '';
+export const isPostgres = Boolean(DATABASE_URL);
+export const dbLabel = isPostgres ? 'PostgreSQL (DATABASE_URL)' : 'SQLite (tamil_sangam.db)';
+
+// CamelCase column names used across tables; quoted automatically in PostgreSQL
+// so PostgreSQL preserves exact camelCase keys matching SQLite and frontend types.
+const CAMEL_CASE_COLUMNS = new Set([
+  'membershipNumber',
+  'mobileVerified',
+  'fullName',
+  'nameTamil',
+  'guardianName',
+  'bloodGroup',
+  'altMobile',
+  'doorNo',
+  'postOffice',
+  'aadhaarNumber',
+  'aadhaarDocUrl',
+  'photoUrl',
+  'categoryId',
+  'categoryName',
+  'pasaraiId',
+  'pasaraiName',
+  'paymentMethod',
+  'paymentAmount',
+  'paymentTransactionId',
+  'paymentDate',
+  'joiningDate',
+  'validityDate',
+  'rejectionReason',
+  'qrCodeData',
+  'createdAt',
+  'updatedAt',
+  'receiptNumber',
+  'donorName',
+  'transactionId',
+  'titleTamil',
+  'registrationFee',
+  'maxParticipants',
+  'registeredCount',
+  'bannerUrl',
+  'imageUrl',
+  'eventId',
+  'eventTitle',
+  'memberName',
+  'memberMobile',
+  'memberEmail',
+  'ticketsCount',
+  'amountPaid',
+  'registrationDate',
+  'qrCode',
+  'certificateNumber',
+  'memberId',
+  'issueDate',
+  'issuedBy',
+  'validityMonths',
+  'descriptionTamil',
+  'officeBearers',
+  'memberCount',
+  'recipientMobile',
+  'recipientEmail',
+  'targetRole',
+  'isRead',
+  'recipientType',
+  'expiresAt',
+]);
+
+/**
+ * Converts SQLite-style `?` placeholders and unquoted camelCase column names
+ * into PostgreSQL `$1, $2, ...` placeholders and `"camelCase"` identifiers
+ * without touching string literals or already-quoted identifiers.
+ */
+export function toPostgresSql(sql) {
+  let out = '';
+  let paramIndex = 1;
+  let i = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i];
+
+    // Single-quoted SQL string literal
+    if (ch === "'") {
+      out += ch;
+      i++;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          out += sql[i + 1];
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    // Double-quoted identifier
+    if (ch === '"') {
+      out += ch;
+      i++;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    // Line comment
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') {
+        out += sql[i];
+        i++;
+      }
+      continue;
+    }
+
+    // Positional placeholder
+    if (ch === '?') {
+      out += `$${paramIndex++}`;
+      i++;
+      continue;
+    }
+
+    // Identifier token
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_') {
+      let ident = '';
+      while (
+        i < sql.length &&
+        ((sql[i] >= 'a' && sql[i] <= 'z') ||
+          (sql[i] >= 'A' && sql[i] <= 'Z') ||
+          (sql[i] >= '0' && sql[i] <= '9') ||
+          sql[i] === '_')
+      ) {
+        ident += sql[i];
+        i++;
+      }
+      out += CAMEL_CASE_COLUMNS.has(ident) ? `"${ident}"` : ident;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
 }
 
-const dbPath = path.join(dataDir, 'tamil_sangam.db');
-const db = new DatabaseSync(dbPath);
+let sqliteDb = null;
+let pgPool = null;
 
-// Enable WAL mode & foreign keys
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+if (isPostgres) {
+  const isLocalPg =
+    (DATABASE_URL.includes('localhost') || DATABASE_URL.includes('127.0.0.1')) &&
+    !DATABASE_URL.includes('sslmode=require');
+
+  pgPool = new Pool({
+    connectionString: DATABASE_URL,
+    ssl: isLocalPg ? false : { rejectUnauthorized: false },
+  });
+} else {
+  const configuredPath = process.env.SQLITE_DB_PATH?.trim();
+  const dataDir = path.join(__dirname, 'data');
+  const dbPath = configuredPath ? path.resolve(configuredPath) : path.join(dataDir, 'tamil_sangam.db');
+  const parentDir = path.dirname(dbPath);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+
+  sqliteDb = new DatabaseSync(dbPath);
+  sqliteDb.exec('PRAGMA journal_mode = WAL;');
+  sqliteDb.exec('PRAGMA foreign_keys = ON;');
+}
+
+export const db = {
+  type: isPostgres ? 'postgresql' : 'sqlite',
+  isPostgres,
+
+  async get(sql, ...params) {
+    if (isPostgres) {
+      const res = await pgPool.query(toPostgresSql(sql), params);
+      return res.rows[0];
+    }
+    return sqliteDb.prepare(sql).get(...params);
+  },
+
+  async all(sql, ...params) {
+    if (isPostgres) {
+      const res = await pgPool.query(toPostgresSql(sql), params);
+      return res.rows;
+    }
+    return sqliteDb.prepare(sql).all(...params);
+  },
+
+  async run(sql, ...params) {
+    if (isPostgres) {
+      return await pgPool.query(toPostgresSql(sql), params);
+    }
+    return sqliteDb.prepare(sql).run(...params);
+  },
+
+  async exec(sql) {
+    if (isPostgres) {
+      return await pgPool.query(toPostgresSql(sql));
+    }
+    return sqliteDb.exec(sql);
+  },
+};
 
 // Initialize Tables
-export function initDatabase() {
-  db.exec(`
+export async function initDatabase() {
+  const int64Type = isPostgres ? 'BIGINT' : 'INTEGER';
+
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS members (
       id TEXT PRIMARY KEY,
       membershipNumber TEXT UNIQUE,
@@ -62,8 +272,8 @@ export function initDatabase() {
       validityDate TEXT,
       rejectionReason TEXT,
       qrCodeData TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime')),
-      updatedAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+      updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE INDEX IF NOT EXISTS idx_members_mobile ON members(mobile);
@@ -83,7 +293,7 @@ export function initDatabase() {
       paymentMethod TEXT,
       transactionId TEXT,
       date TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS events (
@@ -100,7 +310,7 @@ export function initDatabase() {
       registeredCount INTEGER DEFAULT 0,
       bannerUrl TEXT,
       pasaraiId TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS news (
@@ -112,7 +322,7 @@ export function initDatabase() {
       summary TEXT,
       content TEXT,
       imageUrl TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS event_registrations (
@@ -127,7 +337,7 @@ export function initDatabase() {
       amountPaid REAL DEFAULT 0,
       registrationDate TEXT,
       qrCode TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS certificates (
@@ -141,7 +351,7 @@ export function initDatabase() {
       issuedBy TEXT,
       description TEXT,
       qrCode TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS admins (
@@ -151,7 +361,7 @@ export function initDatabase() {
       password TEXT NOT NULL,
       role TEXT NOT NULL,
       district TEXT NOT NULL,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS categories (
@@ -171,7 +381,7 @@ export function initDatabase() {
       img TEXT NOT NULL,
       description TEXT,
       date TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS pasarai (
@@ -197,28 +407,28 @@ export function initDatabase() {
       targetRole TEXT DEFAULT 'ALL',
       isRead INTEGER DEFAULT 0,
       date TEXT,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS messages_log (
       id TEXT PRIMARY KEY,
       recipient TEXT NOT NULL,
-      recipientType TEXT NOT NULL, -- 'USER' | 'ADMIN'
-      channel TEXT NOT NULL,      -- 'SMS' | 'WHATSAPP' | 'EMAIL'
+      recipientType TEXT NOT NULL,
+      channel TEXT NOT NULL,
       subject TEXT,
       message TEXT NOT NULL,
-      status TEXT DEFAULT 'SENT', -- 'SENT' | 'DELIVERED'
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      status TEXT DEFAULT 'SENT',
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS otps (
       id TEXT PRIMARY KEY,
       mobile TEXT NOT NULL,
       otp TEXT NOT NULL,
-      purpose TEXT NOT NULL, -- 'LOGIN' | 'REGISTRATION'
-      expiresAt INTEGER NOT NULL,
+      purpose TEXT NOT NULL,
+      expiresAt ${int64Type} NOT NULL,
       verified INTEGER DEFAULT 0,
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS settings (
@@ -234,22 +444,17 @@ export function initDatabase() {
       district TEXT NOT NULL,
       message TEXT NOT NULL,
       status TEXT DEFAULT 'NEW',
-      createdAt TEXT DEFAULT (datetime('now', 'localtime'))
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
   `);
 
-  seedInitialData();
+  await seedInitialData();
 }
 
 // Seed initial system data if tables are empty
-function seedInitialData() {
-  const adminCount = db.prepare('SELECT COUNT(*) as count FROM admins').get();
-  if (adminCount.count === 0) {
-    const insertAdmin = db.prepare(`
-      INSERT INTO admins (id, name, username, password, role, district, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-
+async function seedInitialData() {
+  const adminCountRow = await db.get('SELECT COUNT(*) as count FROM admins');
+  if (Number(adminCountRow?.count || 0) === 0) {
     const defaultAdmins = [
       { id: 'ADMIN-01', name: 'State HQ Super Admin', username: 'superadmin', password: 'p@$$word', role: 'SUPER_ADMIN', district: 'ALL', createdAt: '2026-01-01' },
       { id: 'ADMIN-02', name: 'Madurai District Admin', username: 'maduraiadmin', password: 'p@$$word', role: 'DISTRICT_ADMIN', district: 'Madurai', createdAt: '2026-01-05' },
@@ -257,19 +462,18 @@ function seedInitialData() {
       { id: 'ADMIN-04', name: 'Coimbatore District Admin', username: 'coimbatoreadmin', password: 'p@$$word', role: 'DISTRICT_ADMIN', district: 'Coimbatore', createdAt: '2026-01-05' },
       { id: 'ADMIN-05', name: 'Tiruchirappalli District Admin', username: 'trichyadmin', password: 'p@$$word', role: 'DISTRICT_ADMIN', district: 'Tiruchirappalli', createdAt: '2026-01-05' },
     ];
-
-    for (const admin of defaultAdmins) {
-      insertAdmin.run(admin.id, admin.name, admin.username, admin.password, admin.role, admin.district, admin.createdAt);
+    for (const a of defaultAdmins) {
+      await db.run(
+        `INSERT INTO admins (id, name, username, password, role, district, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        a.id, a.name, a.username, a.password, a.role, a.district, a.createdAt
+      );
     }
   }
 
   // Categories
-  const catCount = db.prepare('SELECT COUNT(*) as count FROM categories').get();
-  if (catCount.count === 0) {
-    const insertCat = db.prepare(`
-      INSERT INTO categories (id, name, nameTamil, fee, validityMonths, description)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
+  const catCountRow = await db.get('SELECT COUNT(*) as count FROM categories');
+  if (Number(catCountRow?.count || 0) === 0) {
     const defaultCats = [
       { id: 'CAT-GEN', name: 'General Member', nameTamil: 'பொது உறுப்பினர்', fee: 100, validityMonths: 12, description: 'Standard annual membership with access to all Sangam activities and newsletters.' },
       { id: 'CAT-LIFE', name: 'Life Member', nameTamil: 'ஆயுள் உறுப்பினர்', fee: 1000, validityMonths: 120, description: 'Lifetime membership with voting rights in general body and priority event access.' },
@@ -281,25 +485,17 @@ function seedInitialData() {
       { id: 'CAT-INST', name: 'Institutional Member', nameTamil: 'நிறுவன உறுப்பினர்', fee: 5000, validityMonths: 12, description: 'For registered organisations, colleges, and literary societies.' },
     ];
     for (const c of defaultCats) {
-      insertCat.run(c.id, c.name, c.nameTamil, c.fee, c.validityMonths, c.description);
+      await db.run(
+        `INSERT INTO categories (id, name, nameTamil, fee, validityMonths, description)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        c.id, c.name, c.nameTamil, c.fee, c.validityMonths, c.description
+      );
     }
   }
 
   // Initial Members
-  const memCount = db.prepare('SELECT COUNT(*) as count FROM members').get();
-  if (memCount.count === 0) {
-    const insertMember = db.prepare(`
-      INSERT INTO members (
-        id, membershipNumber, mobileVerified, fullName, nameTamil, dob, gender, guardianName,
-        occupation, education, bloodGroup, mobile, whatsapp, email, altMobile, doorNo, street,
-        village, postOffice, taluk, district, state, pincode, country, aadhaarNumber, aadhaarDocUrl,
-        photoUrl, categoryId, categoryName, pasaraiId, pasaraiName, paymentMethod, paymentAmount,
-        paymentTransactionId, paymentDate, status, joiningDate, validityDate, rejectionReason, qrCodeData
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      )
-    `);
-
+  const memCountRow = await db.get('SELECT COUNT(*) as count FROM members');
+  if (Number(memCountRow?.count || 0) === 0) {
     const initialMembers = [
       {
         id: 'APP-1001',
@@ -430,7 +626,16 @@ function seedInitialData() {
     ];
 
     for (const m of initialMembers) {
-      insertMember.run(
+      await db.run(
+        `INSERT INTO members (
+          id, membershipNumber, mobileVerified, fullName, nameTamil, dob, gender, guardianName,
+          occupation, education, bloodGroup, mobile, whatsapp, email, altMobile, doorNo, street,
+          village, postOffice, taluk, district, state, pincode, country, aadhaarNumber, aadhaarDocUrl,
+          photoUrl, categoryId, categoryName, pasaraiId, pasaraiName, paymentMethod, paymentAmount,
+          paymentTransactionId, paymentDate, status, joiningDate, validityDate, rejectionReason, qrCodeData
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ) ON CONFLICT (id) DO NOTHING`,
         m.id, m.membershipNumber, m.mobileVerified, m.fullName, m.nameTamil, m.dob, m.gender, m.guardianName,
         m.occupation, m.education, m.bloodGroup, m.mobile, m.whatsapp, m.email, m.altMobile, m.doorNo, m.street,
         m.village, m.postOffice, m.taluk, m.district, m.state, m.pincode, m.country, m.aadhaarNumber, m.aadhaarDocUrl,
@@ -441,107 +646,92 @@ function seedInitialData() {
   }
 
   // Initial Donations
-  const donCount = db.prepare('SELECT COUNT(*) as count FROM donations').get();
-  if (donCount.count === 0) {
-    const insertDonation = db.prepare(`
-      INSERT INTO donations (id, receiptNumber, donorName, mobile, whatsapp, email, address, amount, purpose, paymentMethod, transactionId, date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
+  const donCountRow = await db.get('SELECT COUNT(*) as count FROM donations');
+  if (Number(donCountRow?.count || 0) === 0) {
     const initialDonations = [
       { id: 'DON-01', receiptNumber: 'TS-DON-2026-000001', donorName: 'Dr. M. Sivasankaran', mobile: '9840112233', whatsapp: '9840112233', email: 'sivasankaran.m@gmail.com', address: 'Plot 12, Anna Nagar West, Chennai', amount: 25000, purpose: 'Sangam Literature Archival & Rare Manuscript Preservation', paymentMethod: 'Net Banking NEFT', transactionId: 'NEFT-88129038', date: '2026-01-05' },
       { id: 'DON-02', receiptNumber: 'TS-DON-2026-000002', donorName: 'Mrs. Jayanthi Natarajan', mobile: '9444123456', whatsapp: '9444123456', email: 'jayanthi.natarajan@yahoo.co.in', address: '45, West Masi Street, Madurai', amount: 10000, purpose: 'Thirukkural Youth Olympiad Prizes', paymentMethod: 'UPI / GPay', transactionId: 'UPI-77129034', date: '2026-01-08' },
       { id: 'DON-03', receiptNumber: 'TS-DON-2026-000003', donorName: 'Er. R. Venkatesh', mobile: '9884056789', whatsapp: '9884056789', email: 'venkatesh.r@techcorp.com', address: 'Cross Cut Road, Gandhipuram, Coimbatore', amount: 5000, purpose: 'Free Rural Student Tamil Computing Software Kit', paymentMethod: 'Credit Card', transactionId: 'CC-99120485', date: '2026-01-14' },
     ];
-
     for (const d of initialDonations) {
-      insertDonation.run(d.id, d.receiptNumber, d.donorName, d.mobile, d.whatsapp, d.email, d.address, d.amount, d.purpose, d.paymentMethod, d.transactionId, d.date);
+      await db.run(
+        `INSERT INTO donations (id, receiptNumber, donorName, mobile, whatsapp, email, address, amount, purpose, paymentMethod, transactionId, date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        d.id, d.receiptNumber, d.donorName, d.mobile, d.whatsapp, d.email, d.address, d.amount, d.purpose, d.paymentMethod, d.transactionId, d.date
+      );
     }
   }
 
   // Initial Events
-  const evtCount = db.prepare('SELECT COUNT(*) as count FROM events').get();
-  if (evtCount.count === 0) {
-    const insertEvent = db.prepare(`
-      INSERT INTO events (id, title, titleTamil, date, time, venue, district, description, registrationFee, maxParticipants, registeredCount, bannerUrl, pasaraiId)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
+  const evtCountRow = await db.get('SELECT COUNT(*) as count FROM events');
+  if (Number(evtCountRow?.count || 0) === 0) {
     const initialEvents = [
       { id: 'EVT-01', title: 'World Tamil Sangam Literary Conclave 2026', titleTamil: 'உலகத் தமிழ் சங்க இலக்கிய மாநாடு 2026', date: '2026-04-14', time: '09:30 AM', venue: 'Madurai World Tamil Sangam Auditorium', district: 'Madurai', description: 'Annual grand gathering of Tamil researchers, poets, and overseas Sangam representatives focusing on ancient Sangam poetry and global Tamil heritage.', registrationFee: 0, maxParticipants: 1200, registeredCount: 840, bannerUrl: 'https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&w=800&q=80', pasaraiId: 'PAS-05' },
       { id: 'EVT-02', title: 'All Tamil Nadu Thirukkural Recitation Championship', titleTamil: 'அனைத்து தமிழ்நாடு திருக்குறள் முற்றோதல் பெருவிழா', date: '2026-05-01', time: '10:00 AM', venue: 'Kalaivanar Arangam, Wallajah Road', district: 'Chennai', description: 'State-level championship for students and youth with cash awards totaling 10 Lakhs, gold medals, and state honours for reciting all 1330 kurals.', registrationFee: 0, maxParticipants: 600, registeredCount: 490, bannerUrl: 'https://images.unsplash.com/photo-1524178232363-1fb2b075b655?auto=format&fit=crop&w=800&q=80', pasaraiId: 'PAS-03' },
     ];
-
     for (const e of initialEvents) {
-      insertEvent.run(e.id, e.title, e.titleTamil, e.date, e.time, e.venue, e.district, e.description, e.registrationFee, e.maxParticipants, e.registeredCount, e.bannerUrl, e.pasaraiId);
+      await db.run(
+        `INSERT INTO events (id, title, titleTamil, date, time, venue, district, description, registrationFee, maxParticipants, registeredCount, bannerUrl, pasaraiId)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        e.id, e.title, e.titleTamil, e.date, e.time, e.venue, e.district, e.description, e.registrationFee, e.maxParticipants, e.registeredCount, e.bannerUrl, e.pasaraiId
+      );
     }
   }
 
   // Initial News
-  const newsCount = db.prepare('SELECT COUNT(*) as count FROM news').get();
-  if (newsCount.count === 0) {
-    const insertNews = db.prepare(`
-      INSERT INTO news (id, title, titleTamil, category, date, summary, content, imageUrl)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
+  const newsCountRow = await db.get('SELECT COUNT(*) as count FROM news');
+  if (Number(newsCountRow?.count || 0) === 0) {
     const initialNews = [
       { id: 'NEWS-01', title: 'Statewide Digital Membership Drive Surpasses 1 Lakh Target', titleTamil: 'மாநில அளவிலான டிஜிட்டல் உறுப்பினர் சேர்க்கை 1 லட்சத்தை கடந்தது', category: 'Press Release', date: '2026-02-01', summary: 'Tamil Sangam achieves major historical milestone as verified digital members with smart QR cards cross 1,00,000 across 38 districts.', content: 'Tamil Sangam – Tamil Nadu has officially crossed 1,00,000 digital members across all 38 revenue districts of Tamil Nadu. The state executive council extends hearty congratulations to all district secretaries, taluk coordinators, and youth wing volunteers.', imageUrl: 'https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&w=800&q=80' },
       { id: 'NEWS-02', title: 'Smart ID Card Delivery via India Post Speed Post Launched', titleTamil: 'இந்தியா போஸ்ட் ஸ்பீட் போஸ்ட் மூலம் ஸ்மார்ட் அட்டை விநியோகம் தொடக்கம்', category: 'Announcement', date: '2026-01-28', summary: 'Approved members can now receive NFC-enabled smart PVC membership cards dispatched directly to their registered residential address.', content: 'All approved life and general members will now receive official PVC Smart Cards via India Post Speed Post within 7 working days of application approval. Real-time postal tracking will be updated in the Member Dashboard.', imageUrl: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=800&q=80' }
     ];
-
     for (const n of initialNews) {
-      insertNews.run(n.id, n.title, n.titleTamil, n.category, n.date, n.summary, n.content, n.imageUrl);
+      await db.run(
+        `INSERT INTO news (id, title, titleTamil, category, date, summary, content, imageUrl)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        n.id, n.title, n.titleTamil, n.category, n.date, n.summary, n.content, n.imageUrl
+      );
     }
   }
 
   // Initial Certificates
-  const certCount = db.prepare('SELECT COUNT(*) as count FROM certificates').get();
-  if (certCount.count === 0) {
-    const insertCert = db.prepare(`
-      INSERT INTO certificates (id, certificateNumber, memberId, memberName, title, type, issueDate, issuedBy, description, qrCode)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
+  const certCountRow = await db.get('SELECT COUNT(*) as count FROM certificates');
+  if (Number(certCountRow?.count || 0) === 0) {
     const initialCerts = [
       { id: 'CERT-01', certificateNumber: 'TS-CERT-2026-00001', memberId: 'TS-TN-2026-000001', memberName: 'Sundaram Ramachandran', title: 'Distinguished Life Member & Digital Portal Contributor', type: 'APPRECIATION', issueDate: '2026-01-15', issuedBy: 'Tamil Sangam State Headquarters, Chennai', description: 'Conferred in recognition of distinguished service in building community software tools and lifelong commitment to Tamil heritage.', qrCode: 'CERT-VERIFIED|TS-CERT-2026-00001|Sundaram Ramachandran|APPRECIATION' },
       { id: 'CERT-02', certificateNumber: 'TS-CERT-2026-00002', memberId: 'TS-TN-2026-000002', memberName: 'Kavitha Thangaraj', title: 'Excellence in Sangam Literature Research Award', type: 'HONORARY', issueDate: '2026-01-20', issuedBy: 'Madurai District Executive Council', description: 'Awarded for extraordinary scholarly research on Sangam landscape poetry and active community mentorship.', qrCode: 'CERT-VERIFIED|TS-CERT-2026-00002|Kavitha Thangaraj|HONORARY' }
     ];
-
     for (const c of initialCerts) {
-      insertCert.run(c.id, c.certificateNumber, c.memberId, c.memberName, c.title, c.type, c.issueDate, c.issuedBy, c.description, c.qrCode);
+      await db.run(
+        `INSERT INTO certificates (id, certificateNumber, memberId, memberName, title, type, issueDate, issuedBy, description, qrCode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        c.id, c.certificateNumber, c.memberId, c.memberName, c.title, c.type, c.issueDate, c.issuedBy, c.description, c.qrCode
+      );
     }
   }
 
   // Initial Gallery
-  const galCount = db.prepare('SELECT COUNT(*) as count FROM gallery').get();
-  if (galCount.count === 0) {
-    const insertGal = db.prepare(`
-      INSERT INTO gallery (id, title, titleTamil, category, img, description, date)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-
+  const galCountRow = await db.get('SELECT COUNT(*) as count FROM gallery');
+  if (Number(galCountRow?.count || 0) === 0) {
     const initialGallery = [
       { id: 'GAL-01', title: 'Madurai Meenakshi Temple & Golden Pond', titleTamil: 'மதுரை மீனாட்சி அம்மன் கோயில் & பொற்றாமரைக் குளம்', category: 'Culture', img: '/hero-temple.jpg', description: 'Heritage Sangam site', date: '2026-01-15' },
       { id: 'GAL-02', title: 'Madurai Temple Chariot Festival', titleTamil: 'மதுரை கோயில் தேரோட்டம்', category: 'Events', img: 'https://images.unsplash.com/photo-1609137144813-7d9921338f24?q=80&w=800&auto=format&fit=crop', description: 'Chariot festival gathering', date: '2026-01-18' },
       { id: 'GAL-03', title: 'Classical Bharatanatyam Recital', titleTamil: 'பாரம்பரிய பரதநாட்டிய அரங்கேற்றம்', category: 'Culture', img: 'https://images.unsplash.com/photo-1601972599720-36938d4ecd31?q=80&w=800&auto=format&fit=crop', description: 'Annual cultural festival recital', date: '2026-01-20' },
       { id: 'GAL-04', title: 'Tree Sapling Plantation Drive', titleTamil: 'மரக்கன்றுகள் நடும் பசுமை இயக்கம்', category: 'Welfare', img: 'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?q=80&w=800&auto=format&fit=crop', description: '10,000 saplings planted across districts', date: '2026-01-22' }
     ];
-
     for (const g of initialGallery) {
-      insertGal.run(g.id, g.title, g.titleTamil, g.category, g.img, g.description, g.date);
+      await db.run(
+        `INSERT INTO gallery (id, title, titleTamil, category, img, description, date)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        g.id, g.title, g.titleTamil, g.category, g.img, g.description, g.date
+      );
     }
   }
 
   // Initial Pasarai Wings (All 23 Wings)
-  const pasCount = db.prepare('SELECT COUNT(*) as count FROM pasarai').get();
-  const seeded23Setting = db.prepare('SELECT value FROM settings WHERE key = ?').get('seeded_23_wings');
-  if (pasCount.count === 0 || !seeded23Setting) {
-    const insertPas = db.prepare(`
-      INSERT OR IGNORE INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
+  const pasCountRow = await db.get('SELECT COUNT(*) as count FROM pasarai');
+  const seeded23Setting = await db.get('SELECT value FROM settings WHERE key = ?', 'seeded_23_wings');
+  if (Number(pasCountRow?.count || 0) === 0 || !seeded23Setting) {
     const defaultWings = [
       {
         id: 'PAS-01',
@@ -870,18 +1060,28 @@ function seedInitialData() {
     ];
 
     for (const w of defaultWings) {
-      insertPas.run(w.id, w.name, w.nameTamil, w.description, w.descriptionTamil, w.officeBearers, w.memberCount, w.icon, w.category, w.image);
+      await db.run(
+        `INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        w.id, w.name, w.nameTamil, w.description, w.descriptionTamil, w.officeBearers, w.memberCount, w.icon, w.category, w.image
+      );
     }
 
-    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('seeded_23_wings', '1');
+    await db.run(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      'seeded_23_wings',
+      '1'
+    );
   }
 
   // ID Format setting
-  const idFormatSetting = db.prepare('SELECT value FROM settings WHERE key = ?').get('id_format');
+  const idFormatSetting = await db.get('SELECT value FROM settings WHERE key = ?', 'id_format');
   if (!idFormatSetting) {
-    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('id_format', 'TS-TN-2026-{SEQ}');
+    await db.run(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING',
+      'id_format',
+      'TS-TN-2026-{SEQ}'
+    );
   }
 }
-
-// Export raw db and helper queries
-export { db };

@@ -2,54 +2,67 @@ import { db } from './db.js';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 
-// Helper to read dynamic settings from SQLite database
-export function getSetting(key) {
+// Helper to read dynamic settings from database
+export async function getSetting(key) {
   try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    const row = await db.get('SELECT value FROM settings WHERE key = ?', key);
     return row ? row.value : null;
   } catch {
     return null;
   }
 }
 
-// Helper to save dynamic settings to SQLite database
-export function setSetting(key, value) {
+// Helper to save dynamic settings to database
+export async function setSetting(key, value) {
   try {
-    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, value);
+    await db.run(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      key,
+      value
+    );
     return true;
   } catch {
     return false;
   }
 }
 
-// Create Nodemailer Transporter if SMTP credentials exist
+// Lazily create Nodemailer Transporter if SMTP credentials exist
 let emailTransporter = null;
-const smtpHost = process.env.SMTP_HOST || getSetting('smtp_host');
-const smtpUser = process.env.SMTP_USER || getSetting('smtp_user');
-const smtpPass = process.env.SMTP_PASS || getSetting('smtp_pass');
+let transporterChecked = false;
+async function getEmailTransporter() {
+  if (emailTransporter) return emailTransporter;
+  if (transporterChecked) return null;
+  transporterChecked = true;
 
-if (smtpHost && smtpUser && smtpPass) {
-  try {
-    emailTransporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: Number(process.env.SMTP_PORT || getSetting('smtp_port')) || 587,
-      secure: process.env.SMTP_SECURE === 'true' || getSetting('smtp_secure') === 'true',
-      auth: {
-        user: smtpUser,
-        pass: smtpPass
-      }
-    });
-    console.log('📧 SMTP Email Transporter configured successfully');
-  } catch (err) {
-    console.warn('⚠️ SMTP Email Transporter setup error:', err.message);
+  const smtpHost = process.env.SMTP_HOST || await getSetting('smtp_host');
+  const smtpUser = process.env.SMTP_USER || await getSetting('smtp_user');
+  const smtpPass = process.env.SMTP_PASS || await getSetting('smtp_pass');
+
+  if (smtpHost && smtpUser && smtpPass) {
+    try {
+      emailTransporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: Number(process.env.SMTP_PORT || await getSetting('smtp_port')) || 587,
+        secure: process.env.SMTP_SECURE === 'true' || (await getSetting('smtp_secure')) === 'true',
+        auth: {
+          user: smtpUser,
+          pass: smtpPass
+        }
+      });
+      console.log('📧 SMTP Email Transporter configured successfully');
+    } catch (err) {
+      console.warn('⚠️ SMTP Email Transporter setup error:', err.message);
+    }
   }
+  return emailTransporter;
 }
 
 // ----------------------------------------------------
 // 1. FAST2SMS Integration (Instant Indian Mobile SMS)
 // ----------------------------------------------------
 async function sendViaFast2Sms({ mobile, otp, message }) {
-  const apiKey = process.env.FAST2SMS_API_KEY || getSetting('fast2sms_api_key');
+  const apiKey = process.env.FAST2SMS_API_KEY || await getSetting('fast2sms_api_key');
   if (!apiKey) return false;
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
@@ -94,7 +107,7 @@ async function sendViaFast2Sms({ mobile, otp, message }) {
 // 2. 2FACTOR Integration (Instant Indian Mobile SMS OTP)
 // ----------------------------------------------------
 async function sendVia2Factor({ mobile, otp }) {
-  const apiKey = process.env.TWOFACTOR_API_KEY || getSetting('twofactor_api_key');
+  const apiKey = process.env.TWOFACTOR_API_KEY || await getSetting('twofactor_api_key');
   if (!apiKey || !otp) return false;
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
@@ -127,9 +140,9 @@ async function sendVia2Factor({ mobile, otp }) {
 // 3. TWILIO Integration (Global Mobile SMS)
 // ----------------------------------------------------
 async function sendViaTwilio({ mobile, message }) {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID || getSetting('twilio_account_sid');
-  const authToken = process.env.TWILIO_AUTH_TOKEN || getSetting('twilio_auth_token');
-  const fromPhone = process.env.TWILIO_PHONE_NUMBER || getSetting('twilio_phone_number');
+  const accountSid = process.env.TWILIO_ACCOUNT_SID || await getSetting('twilio_account_sid');
+  const authToken = process.env.TWILIO_AUTH_TOKEN || await getSetting('twilio_auth_token');
+  const fromPhone = process.env.TWILIO_PHONE_NUMBER || await getSetting('twilio_phone_number');
 
   if (!accountSid || !authToken || !fromPhone) return false;
 
@@ -168,11 +181,11 @@ export async function dispatchMessage({ recipient, recipientType = 'USER', chann
   const id = `MSG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   
   try {
-    const stmt = db.prepare(`
-      INSERT INTO messages_log (id, recipient, recipientType, channel, subject, message, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'SENT')
-    `);
-    stmt.run(id, recipient, recipientType, channel, subject, message);
+    await db.run(
+      `INSERT INTO messages_log (id, recipient, recipientType, channel, subject, message, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'SENT')`,
+      id, recipient, recipientType, channel, subject, message
+    );
   } catch (dbErr) {
     console.warn('Failed to insert message into messages_log:', dbErr.message);
   }
@@ -204,10 +217,11 @@ export async function dispatchMessage({ recipient, recipientType = 'USER', chann
   }
 
   // B. REAL EMAIL DISPATCH (Nodemailer)
-  if (channel === 'EMAIL' && emailTransporter && recipient && recipient.includes('@')) {
+  const transporter = channel === 'EMAIL' ? await getEmailTransporter() : null;
+  if (channel === 'EMAIL' && transporter && recipient && recipient.includes('@')) {
     try {
-      await emailTransporter.sendMail({
-        from: process.env.SMTP_FROM || getSetting('smtp_from') || '"தமிழ் சங்கம் தமிழ்நாடு" <noreply@tamilsangamtn.org>',
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || (await getSetting('smtp_from')) || '"தமிழ் சங்கம் தமிழ்நாடு" <noreply@tamilsangamtn.org>',
         to: recipient,
         subject: subject,
         text: message,
@@ -223,16 +237,16 @@ export async function dispatchMessage({ recipient, recipientType = 'USER', chann
 }
 
 // Create a system notification in DB
-export function createNotification({ title, message, type = 'SYSTEM', recipientMobile = null, recipientEmail = null, targetRole = 'ALL' }) {
+export async function createNotification({ title, message, type = 'SYSTEM', recipientMobile = null, recipientEmail = null, targetRole = 'ALL' }) {
   const id = `NOTIF-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const dateStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + new Date().toISOString().split('T')[0];
 
   try {
-    const stmt = db.prepare(`
-      INSERT INTO notifications (id, title, message, type, recipientMobile, recipientEmail, targetRole, isRead, date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-    `);
-    stmt.run(id, title, message, type, recipientMobile, recipientEmail, targetRole, dateStr);
+    await db.run(
+      `INSERT INTO notifications (id, title, message, type, recipientMobile, recipientEmail, targetRole, isRead, date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      id, title, message, type, recipientMobile, recipientEmail, targetRole, dateStr
+    );
   } catch (dbErr) {
     console.warn('Failed to insert notification:', dbErr.message);
   }
@@ -253,12 +267,13 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
   const id = `OTP-${Date.now()}-${crypto.randomInt(100, 1000)}`;
 
   // Invalidate previous unverified OTPs for this number & purpose
-  db.prepare(`UPDATE otps SET verified = 2 WHERE mobile = ? AND purpose = ? AND verified = 0`).run(cleanMobile, purpose);
+  await db.run(`UPDATE otps SET verified = 2 WHERE mobile = ? AND purpose = ? AND verified = 0`, cleanMobile, purpose);
 
-  db.prepare(`
-    INSERT INTO otps (id, mobile, otp, purpose, expiresAt, verified)
-    VALUES (?, ?, ?, ?, ?, 0)
-  `).run(id, cleanMobile, otp, purpose, expiresAt);
+  await db.run(
+    `INSERT INTO otps (id, mobile, otp, purpose, expiresAt, verified)
+     VALUES (?, ?, ?, ?, ?, 0)`,
+    id, cleanMobile, otp, purpose, expiresAt
+  );
 
   // Send SMS to User's Mobile Number
   const otpMessage = `[தமிழ் சங்கம்] உங்கள் சரிபார்ப்புக் குறியீடு (OTP): ${otp}. இது 10 நிமிடங்கள் செல்லுபடியாகும். தயவுசெய்து இதை யாருடனும் பகிர வேண்டாம். / Tamil Sangam OTP is ${otp}. Valid for 10 mins.`;
@@ -273,7 +288,7 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
 
   // Check if member has registered email to ALSO dispatch OTP to email (instant mobile notification via Gmail)
   try {
-    const member = db.prepare('SELECT email, fullName FROM members WHERE mobile = ? OR mobile LIKE ? LIMIT 1').get(cleanMobile, `%${cleanMobile}`);
+    const member = await db.get('SELECT email, fullName FROM members WHERE mobile = ? OR mobile LIKE ? LIMIT 1', cleanMobile, `%${cleanMobile}`);
     if (member && member.email) {
       await dispatchMessage({
         recipient: member.email,
@@ -299,16 +314,16 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
   }
 
   const isRealSmsGatewayActive = !!(
-    process.env.FAST2SMS_API_KEY || getSetting('fast2sms_api_key') ||
-    process.env.TWOFACTOR_API_KEY || getSetting('twofactor_api_key') ||
-    process.env.TWILIO_ACCOUNT_SID || getSetting('twilio_account_sid')
+    process.env.FAST2SMS_API_KEY || await getSetting('fast2sms_api_key') ||
+    process.env.TWOFACTOR_API_KEY || await getSetting('twofactor_api_key') ||
+    process.env.TWILIO_ACCOUNT_SID || await getSetting('twilio_account_sid')
   );
 
   return { otp, cleanMobile, expiresAt, isRealSmsGatewayActive };
 }
 
 // Strictly verify OTP entered by user (NO bypass, NO 123456 fallback)
-export function verifyOtpCode(mobile, enteredOtp, purpose = 'LOGIN') {
+export async function verifyOtpCode(mobile, enteredOtp, purpose = 'LOGIN') {
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
   if (!cleanMobile || cleanMobile.length !== 10) {
     return { success: false, message: 'சரியான 10 இலக்க மொபைல் எண் தேவை / Valid 10-digit mobile number required' };
@@ -320,14 +335,15 @@ export function verifyOtpCode(mobile, enteredOtp, purpose = 'LOGIN') {
 
   const now = Date.now();
 
-  const record = db.prepare(`
-    SELECT * FROM otps 
-    WHERE mobile = ? AND otp = ? AND purpose = ? AND verified = 0 AND expiresAt > ?
-    ORDER BY createdAt DESC LIMIT 1
-  `).get(cleanMobile, cleanEnteredOtp, purpose, now);
+  const record = await db.get(
+    `SELECT * FROM otps 
+     WHERE mobile = ? AND otp = ? AND purpose = ? AND verified = 0 AND expiresAt > ?
+     ORDER BY createdAt DESC LIMIT 1`,
+    cleanMobile, cleanEnteredOtp, purpose, now
+  );
 
   if (record) {
-    db.prepare(`UPDATE otps SET verified = 1 WHERE id = ?`).run(record.id);
+    await db.run(`UPDATE otps SET verified = 1 WHERE id = ?`, record.id);
     return { success: true, message: 'OTP verified successfully' };
   }
 
@@ -423,7 +439,7 @@ export async function notifyMembershipPayment({ member, amount, paymentMethod, t
     message: adminMsg
   });
 
-  createNotification({
+  await createNotification({
     title: 'New Member Fee Paid - Pending Approval',
     message: `Received ₹${amount} from ${member.fullName} (${member.district}). Application #${member.id} waiting for ${member.district} District Admin approval.`,
     type: 'MEMBERSHIP',
@@ -431,7 +447,7 @@ export async function notifyMembershipPayment({ member, amount, paymentMethod, t
     targetRole: 'ADMIN'
   });
 
-  createNotification({
+  await createNotification({
     title: 'Payment Sent & Received ✓',
     message: `₹${amount} (${paymentMethod}, Txn: ${txn}) received for your Tamil Sangam membership (#${member.id}). Sent to ${member.district} District Admin for verification.`,
     type: 'MEMBERSHIP',
@@ -523,7 +539,7 @@ export async function notifyMembershipApproval({ member }) {
     });
   }
 
-  createNotification({
+  await createNotification({
     title: 'Membership Approved! 🌟',
     message: `Congratulations ${member.fullName}! Your Membership ID is ${member.membershipNumber}. Your Digital ID card is ready to download.`,
     type: 'MEMBERSHIP',
@@ -556,7 +572,7 @@ export async function notifyMembershipRejection({ member, reason }) {
     });
   }
 
-  createNotification({
+  await createNotification({
     title: 'Membership Application Update',
     message: `Your membership application was not approved. Reason: ${reason || 'Documents need resubmission'}.`,
     type: 'MEMBERSHIP',
@@ -596,7 +612,7 @@ export async function notifyDonation({ donation }) {
     });
   }
 
-  createNotification({
+  await createNotification({
     title: 'Donation Received & Receipt Generated',
     message: `Thank you ${donation.donorName} for donating ₹${donation.amount}. Receipt #${donation.receiptNumber} generated.`,
     type: 'DONATION',
@@ -630,7 +646,7 @@ export async function notifyMemberLogin({ member }) {
     });
   }
 
-  createNotification({
+  await createNotification({
     title: 'Member Login Successful 🔐',
     message: `Welcome back ${member.fullName}! You logged into the Member Portal at ${loginTime}.`,
     type: 'SYSTEM',
@@ -672,7 +688,7 @@ export async function notifyEventRegistration({ event, registration }) {
     });
   }
 
-  createNotification({
+  await createNotification({
     title: 'Event Registration Confirmed 📅',
     message: `You are registered for "${eventTitle}" (${event?.date || registration.registrationDate}). Registration Ref: ${registration.id}.`,
     type: 'EVENT',
@@ -716,7 +732,7 @@ export async function notifyContactResolved({ inquiry }) {
     });
   }
 
-  createNotification({
+  await createNotification({
     title: 'Your Inquiry Has Been Resolved ✓',
     message: `Hello ${userName}, your support inquiry (${refId}) has been marked as resolved by Tamil Sangam.`,
     type: 'SYSTEM',

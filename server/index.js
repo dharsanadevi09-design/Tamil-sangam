@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { db, initDatabase } from './db.js';
+import { db, initDatabase, dbLabel, isPostgres } from './db.js';
 import { 
   generateAndSaveOtp, 
   verifyOtpCode, 
@@ -22,9 +22,6 @@ import {
 } from './notificationService.js';
 
 dotenv.config();
-
-// Initialize SQLite database and tables
-initDatabase();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -46,119 +43,148 @@ app.use((req, res, next) => {
 // ==========================================
 // 1. HEALTH & SYSTEM STATUS
 // ==========================================
-app.get('/api/health', (req, res) => {
-  const memberStats = db.prepare(`
-    SELECT 
-      COUNT(*) as total,
-      SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) as approved,
-      SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) as pending,
-      SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) as rejected
-    FROM members
-  `).get();
+app.get('/api/health', async (req, res) => {
+  try {
+    const memberStatsRow = await db.get(`
+      SELECT 
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) as approved,
+        SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) as pending,
+        SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) as rejected
+      FROM members
+    `);
+    const memberStats = {
+      total: Number(memberStatsRow?.total || 0),
+      approved: Number(memberStatsRow?.approved || 0),
+      pending: Number(memberStatsRow?.pending || 0),
+      rejected: Number(memberStatsRow?.rejected || 0),
+    };
 
-  const donationTotal = db.prepare('SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as totalAmount FROM donations').get();
-  const adminCount = db.prepare('SELECT COUNT(*) as count FROM admins').get();
+    const donationRow = await db.get('SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as totalAmount FROM donations');
+    const donationTotal = {
+      count: Number(donationRow?.count || 0),
+      totalAmount: Number(donationRow?.totalAmount || 0),
+    };
+    const adminRow = await db.get('SELECT COUNT(*) as count FROM admins');
 
-  res.json({
-    status: 'ONLINE',
-    database: 'SQLite (tamil_sangam.db)',
-    timestamp: new Date().toISOString(),
-    stats: {
-      members: memberStats,
-      donations: donationTotal,
-      admins: adminCount.count
-    }
-  });
+    res.json({
+      status: 'ONLINE',
+      database: dbLabel,
+      timestamp: new Date().toISOString(),
+      stats: {
+        members: memberStats,
+        donations: donationTotal,
+        admins: Number(adminRow?.count || 0)
+      }
+    });
+  } catch (err) {
+    console.error('Error in /api/health:', err);
+    res.status(500).json({ status: 'ERROR', database: dbLabel, error: err.message });
+  }
 });
 
 // Interactive API Dashboard & Documentation
-app.get('/api', (req, res) => {
-  const memberStats = db.prepare(`
-    SELECT 
-      COUNT(*) as total,
-      SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) as approved,
-      SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) as pending
-    FROM members
-  `).get();
-  const donationTotal = db.prepare('SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as totalAmount FROM donations').get();
-  const adminCount = db.prepare('SELECT COUNT(*) as count FROM admins').get();
-  const contactCount = db.prepare("SELECT COUNT(*) as count FROM contact_messages WHERE status = 'NEW'").get();
-
-  if (req.accepts('html')) {
-    return res.send(`
-      <!DOCTYPE html>
-      <html lang="ta">
-      <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Tamil Sangam Backend API - Live Status</title>
-        <style>
-          body { font-family: system-ui, -apple-system, sans-serif; background: #0F172A; color: #F8FAFC; margin: 0; padding: 40px 20px; display: flex; justify-content: center; }
-          .card { max-width: 650px; width: 100%; background: #1E293B; border: 1px solid #334155; border-radius: 20px; padding: 32px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); }
-          .badge { display: inline-flex; align-items: center; gap: 6px; background: #065F46; color: #34D399; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 700; }
-          h1 { margin: 12px 0 6px; font-size: 24px; color: #FCD34D; }
-          p { margin: 0 0 20px; font-size: 14px; color: #94A3B8; }
-          .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 24px; }
-          .stat-box { background: #0F172A; border: 1px solid #334155; border-radius: 12px; padding: 14px; }
-          .stat-label { font-size: 11px; color: #94A3B8; text-transform: uppercase; font-weight: 700; }
-          .stat-val { font-size: 20px; font-weight: 800; color: #F1F5F9; margin-top: 4px; }
-          .links { display: flex; flex-direction: column; gap: 8px; }
-          .btn { display: block; text-align: center; text-decoration: none; padding: 12px 18px; border-radius: 12px; font-weight: 700; font-size: 13px; transition: all 0.2s; }
-          .btn-primary { background: linear-gradient(135deg, #8B1E26, #B91C1C); color: white; border: 1px solid #EF4444; }
-          .btn-primary:hover { background: #991B1B; }
-          .btn-sec { background: #334155; color: #E2E8F0; }
-          .btn-sec:hover { background: #475569; }
-        </style>
-      </head>
-      <body>
-        <div class="card">
-          <span class="badge">● SQLITE DATABASE CONNECTED (LIVE)</span>
-          <h1>தமிழ் சங்கம் API சர்வர் / Tamil Sangam Backend</h1>
-          <p>Node.js Express & SQLite backend is running actively on port ${PORT}.</p>
-          <div class="stats">
-            <div class="stat-box">
-              <div class="stat-label">Total Members</div>
-              <div class="stat-val">${memberStats.total || 0} (${memberStats.approved || 0} Approved)</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Pending Approval Queue</div>
-              <div class="stat-val" style="color: #FBBF24;">${memberStats.pending || 0} Waiting</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Total Donations</div>
-              <div class="stat-val" style="color: #34D399;">₹${Number(donationTotal.totalAmount).toLocaleString()}</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">New Help Inquiries</div>
-              <div class="stat-val" style="color: #38BDF8;">${contactCount.count || 0} Messages</div>
-            </div>
-          </div>
-          <div class="links">
-            <a href="/" class="btn btn-primary">🌐 Open Tamil Sangam Web Portal (Port ${PORT})</a>
-            <a href="http://localhost:5173" class="btn btn-primary" style="background: #0284C7; border-color: #38BDF8;">⚡ Open Vite Dev Server (http://localhost:5173)</a>
-            <a href="/api/health" class="btn btn-sec">🩺 View /api/health Endpoint</a>
-            <a href="/api/members" class="btn btn-sec">👥 View /api/members Directory</a>
-            <a href="/api/contact" class="btn btn-sec">📩 View /api/contact Messages</a>
-            <a href="/api/messages/logs" class="btn btn-sec">📱 View /api/messages/logs SMS Audit</a>
-          </div>
-        </div>
-      </body>
-      </html>
+app.get('/api', async (req, res) => {
+  try {
+    const memberStatsRow = await db.get(`
+      SELECT 
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) as approved,
+        SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) as pending
+      FROM members
     `);
-  }
+    const memberStats = {
+      total: Number(memberStatsRow?.total || 0),
+      approved: Number(memberStatsRow?.approved || 0),
+      pending: Number(memberStatsRow?.pending || 0),
+    };
+    const donationRow = await db.get('SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as totalAmount FROM donations');
+    const donationTotal = {
+      count: Number(donationRow?.count || 0),
+      totalAmount: Number(donationRow?.totalAmount || 0),
+    };
+    const adminRow = await db.get('SELECT COUNT(*) as count FROM admins');
+    const contactRow = await db.get("SELECT COUNT(*) as count FROM contact_messages WHERE status = 'NEW'");
 
-  res.json({
-    status: 'ONLINE',
-    service: 'Tamil Sangam Backend API',
-    database: 'SQLite (tamil_sangam.db)',
-    port: PORT,
-    stats: {
-      members: memberStats,
-      donations: donationTotal,
-      admins: adminCount.count,
-      pendingInquiries: contactCount.count
+    if (req.accepts('html')) {
+      return res.send(`
+        <!DOCTYPE html>
+        <html lang="ta">
+        <head>
+          <meta charset="UTF-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <title>Tamil Sangam Backend API - Live Status</title>
+          <style>
+            body { font-family: system-ui, -apple-system, sans-serif; background: #0F172A; color: #F8FAFC; margin: 0; padding: 40px 20px; display: flex; justify-content: center; }
+            .card { max-width: 650px; width: 100%; background: #1E293B; border: 1px solid #334155; border-radius: 20px; padding: 32px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); }
+            .badge { display: inline-flex; align-items: center; gap: 6px; background: #065F46; color: #34D399; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 700; }
+            h1 { margin: 12px 0 6px; font-size: 24px; color: #FCD34D; }
+            p { margin: 0 0 20px; font-size: 14px; color: #94A3B8; }
+            .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 24px; }
+            .stat-box { background: #0F172A; border: 1px solid #334155; border-radius: 12px; padding: 14px; }
+            .stat-label { font-size: 11px; color: #94A3B8; text-transform: uppercase; font-weight: 700; }
+            .stat-val { font-size: 20px; font-weight: 800; color: #F1F5F9; margin-top: 4px; }
+            .links { display: flex; flex-direction: column; gap: 8px; }
+            .btn { display: block; text-align: center; text-decoration: none; padding: 12px 18px; border-radius: 12px; font-weight: 700; font-size: 13px; transition: all 0.2s; }
+            .btn-primary { background: linear-gradient(135deg, #8B1E26, #B91C1C); color: white; border: 1px solid #EF4444; }
+            .btn-primary:hover { background: #991B1B; }
+            .btn-sec { background: #334155; color: #E2E8F0; }
+            .btn-sec:hover { background: #475569; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <span class="badge">● ${isPostgres ? 'POSTGRESQL' : 'SQLITE'} DATABASE CONNECTED (LIVE)</span>
+            <h1>தமிழ் சங்கம் API சர்வர் / Tamil Sangam Backend</h1>
+            <p>Node.js Express & ${dbLabel} backend is running actively on port ${PORT}.</p>
+            <div class="stats">
+              <div class="stat-box">
+                <div class="stat-label">Total Members</div>
+                <div class="stat-val">${memberStats.total} (${memberStats.approved} Approved)</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Pending Approval Queue</div>
+                <div class="stat-val" style="color: #FBBF24;">${memberStats.pending} Waiting</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Total Donations</div>
+                <div class="stat-val" style="color: #34D399;">₹${Number(donationTotal.totalAmount).toLocaleString()}</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">New Help Inquiries</div>
+                <div class="stat-val" style="color: #38BDF8;">${Number(contactRow?.count || 0)} Messages</div>
+              </div>
+            </div>
+            <div class="links">
+              <a href="/" class="btn btn-primary">🌐 Open Tamil Sangam Web Portal (Port ${PORT})</a>
+              <a href="http://localhost:5173" class="btn btn-primary" style="background: #0284C7; border-color: #38BDF8;">⚡ Open Vite Dev Server (http://localhost:5173)</a>
+              <a href="/api/health" class="btn btn-sec">🩺 View /api/health Endpoint</a>
+              <a href="/api/members" class="btn btn-sec">👥 View /api/members Directory</a>
+              <a href="/api/contact" class="btn btn-sec">📩 View /api/contact Messages</a>
+              <a href="/api/messages/logs" class="btn btn-sec">📱 View /api/messages/logs SMS Audit</a>
+            </div>
+          </div>
+        </body>
+        </html>
+      `);
     }
-  });
+
+    res.json({
+      status: 'ONLINE',
+      service: 'Tamil Sangam Backend API',
+      database: dbLabel,
+      port: PORT,
+      stats: {
+        members: memberStats,
+        donations: donationTotal,
+        admins: Number(adminRow?.count || 0),
+        pendingInquiries: Number(contactRow?.count || 0)
+      }
+    });
+  } catch (err) {
+    console.error('Error in /api:', err);
+    res.status(500).json({ status: 'ERROR', error: err.message });
+  }
 });
 
 // ==========================================
@@ -166,11 +192,14 @@ app.get('/api', (req, res) => {
 // ==========================================
 
 // Check if mobile number is already registered
-app.get('/api/members/check-mobile/:mobile', (req, res) => {
+app.get('/api/members/check-mobile/:mobile', async (req, res) => {
   try {
     const cleanMobile = req.params.mobile.replace(/\D/g, '').slice(-10) || '9840123456';
-    const member = db.prepare('SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1')
-      .get(cleanMobile, `%${cleanMobile}`);
+    const member = await db.get(
+      'SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1',
+      cleanMobile,
+      `%${cleanMobile}`
+    );
 
     res.json({
       exists: !!member,
@@ -195,8 +224,11 @@ app.post('/api/auth/send-otp', async (req, res) => {
       return res.status(400).json({ error: 'சரியான 10 இலக்க மொபைல் எண் தேவை / Valid 10-digit mobile number is required' });
     }
 
-    const existingMember = db.prepare('SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1')
-      .get(cleanMobile, `%${cleanMobile}`);
+    const existingMember = await db.get(
+      'SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1',
+      cleanMobile,
+      `%${cleanMobile}`
+    );
 
     // If attempting to LOGIN, ensure mobile exists in members table
     if (purpose === 'LOGIN' && !existingMember) {
@@ -224,7 +256,7 @@ app.post('/api/auth/send-otp', async (req, res) => {
 });
 
 // Step 2: Verify OTP
-app.post('/api/auth/verify-otp', (req, res) => {
+app.post('/api/auth/verify-otp', async (req, res) => {
   try {
     const { mobile, otp, purpose = 'LOGIN' } = req.body;
     if (!mobile || !otp) {
@@ -237,13 +269,16 @@ app.post('/api/auth/verify-otp', (req, res) => {
     }
 
     const cleanOtp = String(otp).trim();
-    const verification = verifyOtpCode(cleanMobile, cleanOtp, purpose);
+    const verification = await verifyOtpCode(cleanMobile, cleanOtp, purpose);
     if (!verification.success) {
       return res.status(400).json({ error: verification.message });
     }
 
-    const existingMember = db.prepare('SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1')
-      .get(cleanMobile, `%${cleanMobile}`);
+    const existingMember = await db.get(
+      'SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1',
+      cleanMobile,
+      `%${cleanMobile}`
+    );
 
     res.json({
       success: true,
@@ -274,13 +309,16 @@ app.post('/api/auth/member-login', async (req, res) => {
     }
 
     const cleanOtp = String(otp).trim();
-    const verification = verifyOtpCode(cleanMobile, cleanOtp, 'LOGIN');
+    const verification = await verifyOtpCode(cleanMobile, cleanOtp, 'LOGIN');
     if (!verification.success) {
       return res.status(400).json({ error: verification.message });
     }
 
-    const member = db.prepare('SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1')
-      .get(cleanMobile, `%${cleanMobile}`);
+    const member = await db.get(
+      'SELECT * FROM members WHERE mobile = ? OR mobile LIKE ? ORDER BY createdAt DESC LIMIT 1',
+      cleanMobile,
+      `%${cleanMobile}`
+    );
 
     if (!member) {
       return res.status(404).json({
@@ -303,7 +341,7 @@ app.post('/api/auth/member-login', async (req, res) => {
 });
 
 // Admin Login
-app.post('/api/auth/admin-login', (req, res) => {
+app.post('/api/auth/admin-login', async (req, res) => {
   try {
     const { username, password } = req.body;
     if (!username || !password) {
@@ -311,11 +349,11 @@ app.post('/api/auth/admin-login', (req, res) => {
     }
 
     const cleanUser = username.trim().toLowerCase();
-    let admin = db.prepare('SELECT * FROM admins WHERE LOWER(username) = ? AND password = ?').get(cleanUser, password);
+    let admin = await db.get('SELECT * FROM admins WHERE LOWER(username) = ? AND password = ?', cleanUser, password);
 
     // Fallback default admin credentials
     if (!admin && password === 'p@$$word' && (cleanUser === 'superadmin' || cleanUser === 'admin')) {
-      admin = db.prepare('SELECT * FROM admins WHERE role = ? LIMIT 1').get('SUPER_ADMIN');
+      admin = await db.get('SELECT * FROM admins WHERE role = ? LIMIT 1', 'SUPER_ADMIN');
     }
 
     if (!admin) {
@@ -337,7 +375,7 @@ app.post('/api/auth/admin-login', (req, res) => {
 // ==========================================
 
 // Get all members with optional filters
-app.get('/api/members', (req, res) => {
+app.get('/api/members', async (req, res) => {
   try {
     const { district, status, search } = req.query;
     let query = 'SELECT * FROM members WHERE 1=1';
@@ -354,13 +392,13 @@ app.get('/api/members', (req, res) => {
     }
 
     if (search) {
-      query += ' AND (fullName LIKE ? OR membershipNumber LIKE ? OR mobile LIKE ? OR district LIKE ?)';
+      query += " AND (LOWER(fullName) LIKE LOWER(?) OR LOWER(COALESCE(membershipNumber, '')) LIKE LOWER(?) OR mobile LIKE ? OR LOWER(district) LIKE LOWER(?))";
       const s = `%${search}%`;
       params.push(s, s, s, s);
     }
 
     query += ' ORDER BY createdAt DESC';
-    const members = db.prepare(query).all(...params);
+    const members = await db.all(query, ...params);
     res.json(members);
   } catch (err) {
     console.error('Error fetching members:', err);
@@ -369,14 +407,14 @@ app.get('/api/members', (req, res) => {
 });
 
 // Get member by ID or Membership Number or Mobile
-app.get('/api/members/:id', (req, res) => {
+app.get('/api/members/:id', async (req, res) => {
   try {
     const cleanId = req.params.id.trim();
-    const member = db.prepare(`
+    const member = await db.get(`
       SELECT * FROM members 
       WHERE id = ? OR membershipNumber = ? OR mobile = ? OR mobile LIKE ?
       LIMIT 1
-    `).get(cleanId, cleanId, cleanId, `%${cleanId}`);
+    `, cleanId, cleanId, cleanId, `%${cleanId}`);
 
     if (!member) {
       return res.status(404).json({ error: 'Member not found' });
@@ -401,7 +439,7 @@ app.post('/api/members', async (req, res) => {
 
     // NOTE: ID Card Number (membershipNumber) is ONLY generated when Admin approves!
     // On payment success, status is PENDING and sent to Admin's pending review list.
-    const stmt = db.prepare(`
+    await db.run(`
       INSERT INTO members (
         id, membershipNumber, mobileVerified, fullName, nameTamil, dob, gender, guardianName,
         occupation, education, bloodGroup, mobile, whatsapp, email, altMobile, doorNo, street,
@@ -415,9 +453,7 @@ app.post('/api/members', async (req, res) => {
         ?, ?, ?, ?, ?, ?, ?,
         ?, ?, 'PENDING', ?, NULL, '', ''
       )
-    `);
-
-    stmt.run(
+    `,
       id,
       appData.fullName,
       appData.nameTamil || '',
@@ -454,7 +490,7 @@ app.post('/api/members', async (req, res) => {
       today
     );
 
-    const created = db.prepare('SELECT * FROM members WHERE id = ?').get(id);
+    const created = await db.get('SELECT * FROM members WHERE id = ?', id);
 
     // Trigger Payment Confirmation Email & SMS to User AND Alert to Admin
     await notifyMembershipPayment({
@@ -476,13 +512,13 @@ app.post('/api/members', async (req, res) => {
 });
 
 // Helper to verify ONLY the member's District Admin can approve/reject (Super Admin cannot)
-function verifyDistrictAdminPermission(req, member) {
+async function verifyDistrictAdminPermission(req, member) {
   const { adminId, adminRole, adminDistrict } = req.body || {};
   let resolvedRole = adminRole;
   let resolvedDistrict = adminDistrict;
 
   if (adminId) {
-    const dbAdmin = db.prepare('SELECT role, district FROM admins WHERE id = ?').get(adminId);
+    const dbAdmin = await db.get('SELECT role, district FROM admins WHERE id = ?', adminId);
     if (dbAdmin) {
       resolvedRole = dbAdmin.role;
       resolvedDistrict = dbAdmin.district;
@@ -514,12 +550,12 @@ function verifyDistrictAdminPermission(req, member) {
 app.put('/api/members/:id/approve', async (req, res) => {
   try {
     const memberId = req.params.id;
-    const member = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
+    const member = await db.get('SELECT * FROM members WHERE id = ?', memberId);
     if (!member) {
       return res.status(404).json({ error: 'Member not found' });
     }
 
-    const perm = verifyDistrictAdminPermission(req, member);
+    const perm = await verifyDistrictAdminPermission(req, member);
     if (!perm.allowed) {
       return res.status(perm.status).json({ error: perm.error });
     }
@@ -529,10 +565,11 @@ app.put('/api/members/:id/approve', async (req, res) => {
     }
 
     // Generate Sequential Membership Number
-    const approvedCount = db.prepare("SELECT COUNT(*) as count FROM members WHERE status = 'APPROVED'").get().count + 1;
+    const approvedRow = await db.get("SELECT COUNT(*) as count FROM members WHERE status = 'APPROVED'");
+    const approvedCount = Number(approvedRow?.count || 0) + 1;
     const seqStr = String(approvedCount).padStart(6, '0');
     
-    const idFormatSetting = db.prepare("SELECT value FROM settings WHERE key = 'id_format'").get();
+    const idFormatSetting = await db.get("SELECT value FROM settings WHERE key = 'id_format'");
     const idFormat = idFormatSetting ? idFormatSetting.value : 'TS-TN-2026-{SEQ}';
     const memNum = idFormat.replace('{SEQ}', seqStr);
 
@@ -541,8 +578,8 @@ app.put('/api/members/:id/approve', async (req, res) => {
     // Calculate validity based on category
     let valMonths = 12;
     if (member.categoryId) {
-      const cat = db.prepare('SELECT validityMonths FROM categories WHERE id = ?').get(member.categoryId);
-      if (cat && cat.validityMonths) valMonths = cat.validityMonths;
+      const cat = await db.get('SELECT validityMonths FROM categories WHERE id = ?', member.categoryId);
+      if (cat && cat.validityMonths) valMonths = Number(cat.validityMonths);
     }
     const expDate = new Date();
     expDate.setMonth(expDate.getMonth() + valMonths);
@@ -550,18 +587,18 @@ app.put('/api/members/:id/approve', async (req, res) => {
 
     const qrData = `VERIFIED|${memNum}|${member.fullName}|${member.district}|${member.categoryName}`;
 
-    db.prepare(`
+    await db.run(`
       UPDATE members SET
         status = 'APPROVED',
         membershipNumber = ?,
         joiningDate = ?,
         validityDate = ?,
         qrCodeData = ?,
-        updatedAt = datetime('now', 'localtime')
+        updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(memNum, today, validityStr, qrData, memberId);
+    `, memNum, today, validityStr, qrData, memberId);
 
-    const approvedMember = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
+    const approvedMember = await db.get('SELECT * FROM members WHERE id = ?', memberId);
 
     // Trigger Approval Notification & SMS / WhatsApp to User
     await notifyMembershipApproval({ member: approvedMember });
@@ -583,25 +620,25 @@ app.put('/api/members/:id/reject', async (req, res) => {
     const memberId = req.params.id;
     const { reason = 'Incomplete documentation' } = req.body || {};
 
-    const member = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
+    const member = await db.get('SELECT * FROM members WHERE id = ?', memberId);
     if (!member) {
       return res.status(404).json({ error: 'Member not found' });
     }
 
-    const perm = verifyDistrictAdminPermission(req, member);
+    const perm = await verifyDistrictAdminPermission(req, member);
     if (!perm.allowed) {
       return res.status(perm.status).json({ error: perm.error });
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE members SET
         status = 'REJECTED',
         rejectionReason = ?,
-        updatedAt = datetime('now', 'localtime')
+        updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(reason, memberId);
+    `, reason, memberId);
 
-    const rejectedMember = db.prepare('SELECT * FROM members WHERE id = ?').get(memberId);
+    const rejectedMember = await db.get('SELECT * FROM members WHERE id = ?', memberId);
 
     // Trigger Rejection Notification & Message
     await notifyMembershipRejection({ member: rejectedMember, reason });
@@ -618,10 +655,10 @@ app.put('/api/members/:id/reject', async (req, res) => {
 });
 
 // Delete member
-app.delete('/api/members/:id', (req, res) => {
+app.delete('/api/members/:id', async (req, res) => {
   try {
     const memberId = req.params.id;
-    db.prepare('DELETE FROM members WHERE id = ?').run(memberId);
+    await db.run('DELETE FROM members WHERE id = ?', memberId);
     res.json({ success: true, message: 'Member deleted successfully' });
   } catch (err) {
     console.error('Error deleting member:', err);
@@ -633,9 +670,9 @@ app.delete('/api/members/:id', (req, res) => {
 // 4. DONATIONS APIS
 // ==========================================
 
-app.get('/api/donations', (req, res) => {
+app.get('/api/donations', async (req, res) => {
   try {
-    const donations = db.prepare('SELECT * FROM donations ORDER BY createdAt DESC').all();
+    const donations = await db.all('SELECT * FROM donations ORDER BY createdAt DESC');
     res.json(donations);
   } catch (err) {
     console.error('Error fetching donations:', err);
@@ -646,18 +683,17 @@ app.get('/api/donations', (req, res) => {
 app.post('/api/donations', async (req, res) => {
   try {
     const data = req.body;
-    const donCount = db.prepare('SELECT COUNT(*) as count FROM donations').get().count + 1;
+    const donRow = await db.get('SELECT COUNT(*) as count FROM donations');
+    const donCount = Number(donRow?.count || 0) + 1;
     const seq = String(donCount).padStart(6, '0');
     const receiptNum = `TS-DON-2026-${seq}`;
     const id = `DON-${Date.now().toString().slice(-4)}`;
     const dateStr = data.date || new Date().toISOString().split('T')[0];
 
-    const stmt = db.prepare(`
+    await db.run(`
       INSERT INTO donations (id, receiptNumber, donorName, mobile, whatsapp, email, address, amount, purpose, paymentMethod, transactionId, date)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    stmt.run(
+    `,
       id,
       receiptNum,
       data.donorName || 'Anonymous Donor',
@@ -672,7 +708,7 @@ app.post('/api/donations', async (req, res) => {
       dateStr
     );
 
-    const donation = db.prepare('SELECT * FROM donations WHERE id = ?').get(id);
+    const donation = await db.get('SELECT * FROM donations WHERE id = ?', id);
 
     // Trigger Notification & Messages to Donor AND Admin
     await notifyDonation({ donation });
@@ -688,9 +724,9 @@ app.post('/api/donations', async (req, res) => {
   }
 });
 
-app.delete('/api/donations/:id', (req, res) => {
+app.delete('/api/donations/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM donations WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM donations WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Donation deleted successfully' });
   } catch (err) {
     console.error('Error deleting donation:', err);
@@ -702,9 +738,9 @@ app.delete('/api/donations/:id', (req, res) => {
 // 5. EVENTS APIS
 // ==========================================
 
-app.get('/api/events', (req, res) => {
+app.get('/api/events', async (req, res) => {
   try {
-    const events = db.prepare('SELECT * FROM events ORDER BY date ASC').all();
+    const events = await db.all('SELECT * FROM events ORDER BY date ASC');
     res.json(events);
   } catch (err) {
     console.error('Error fetching events:', err);
@@ -712,19 +748,19 @@ app.get('/api/events', (req, res) => {
   }
 });
 
-app.post('/api/events', (req, res) => {
+app.post('/api/events', async (req, res) => {
   try {
     const data = req.body;
     const id = `EVT-${Date.now().toString().slice(-4)}`;
-    db.prepare(`
+    await db.run(`
       INSERT INTO events (id, title, titleTamil, date, time, venue, district, description, registrationFee, maxParticipants, registeredCount, bannerUrl, pasaraiId)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-    `).run(
+    `,
       id, data.title, data.titleTamil, data.date, data.time, data.venue,
       data.district, data.description, data.registrationFee || 0,
       data.maxParticipants || 500, data.bannerUrl, data.pasaraiId || ''
     );
-    const event = db.prepare('SELECT * FROM events WHERE id = ?').get(id);
+    const event = await db.get('SELECT * FROM events WHERE id = ?', id);
     res.status(201).json(event);
   } catch (err) {
     console.error('Error adding event:', err);
@@ -732,9 +768,9 @@ app.post('/api/events', (req, res) => {
   }
 });
 
-app.delete('/api/events/:id', (req, res) => {
+app.delete('/api/events/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM events WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Event deleted' });
   } catch (err) {
     console.error('Error deleting event:', err);
@@ -752,7 +788,7 @@ app.post('/api/events/:id/register', async (req, res) => {
       return res.status(400).json({ error: 'Name and valid 10-digit mobile number are required for event registration' });
     }
 
-    const event = db.prepare('SELECT * FROM events WHERE id = ?').get(eventId) || {
+    const event = (await db.get('SELECT * FROM events WHERE id = ?', eventId)) || {
       id: eventId,
       title: data.eventTitle || 'Tamil Sangam Event',
       titleTamil: data.eventTitleTamil || data.eventTitle || 'தமிழ் சங்க நிகழ்வு',
@@ -766,11 +802,11 @@ app.post('/api/events/:id/register', async (req, res) => {
     const regDate = new Date().toISOString().split('T')[0];
     const qrCode = `EVENT-VERIFIED|${regId}|${event.id}|${cleanMobile}`;
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO event_registrations (
         id, eventId, eventTitle, memberName, memberMobile, memberEmail, district, ticketsCount, amountPaid, registrationDate, qrCode
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `,
       regId,
       event.id,
       event.title,
@@ -784,12 +820,12 @@ app.post('/api/events/:id/register', async (req, res) => {
       qrCode
     );
 
-    db.prepare('UPDATE events SET registeredCount = COALESCE(registeredCount, 0) + 1 WHERE id = ?').run(event.id);
+    await db.run('UPDATE events SET registeredCount = COALESCE(registeredCount, 0) + 1 WHERE id = ?', event.id);
 
-    const registration = db.prepare('SELECT * FROM event_registrations WHERE id = ?').get(regId);
+    const registration = await db.get('SELECT * FROM event_registrations WHERE id = ?', regId);
     await notifyEventRegistration({ event, registration });
 
-    const updatedEvent = db.prepare('SELECT * FROM events WHERE id = ?').get(event.id);
+    const updatedEvent = await db.get('SELECT * FROM events WHERE id = ?', event.id);
     res.status(201).json({
       success: true,
       message: 'Event registration confirmed and notification sent to user',
@@ -806,9 +842,9 @@ app.post('/api/events/:id/register', async (req, res) => {
 // 6. NEWS APIS
 // ==========================================
 
-app.get('/api/news', (req, res) => {
+app.get('/api/news', async (req, res) => {
   try {
-    const news = db.prepare('SELECT * FROM news ORDER BY date DESC').all();
+    const news = await db.all('SELECT * FROM news ORDER BY date DESC');
     res.json(news);
   } catch (err) {
     console.error('Error fetching news:', err);
@@ -816,16 +852,16 @@ app.get('/api/news', (req, res) => {
   }
 });
 
-app.post('/api/news', (req, res) => {
+app.post('/api/news', async (req, res) => {
   try {
     const data = req.body;
     const id = `NEWS-${Date.now().toString().slice(-4)}`;
     const dateStr = data.date || new Date().toISOString().split('T')[0];
-    db.prepare(`
+    await db.run(`
       INSERT INTO news (id, title, titleTamil, category, date, summary, content, imageUrl)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, data.title, data.titleTamil, data.category, dateStr, data.summary, data.content, data.imageUrl);
-    const item = db.prepare('SELECT * FROM news WHERE id = ?').get(id);
+    `, id, data.title, data.titleTamil, data.category, dateStr, data.summary, data.content, data.imageUrl);
+    const item = await db.get('SELECT * FROM news WHERE id = ?', id);
     res.status(201).json(item);
   } catch (err) {
     console.error('Error adding news:', err);
@@ -833,9 +869,9 @@ app.post('/api/news', (req, res) => {
   }
 });
 
-app.delete('/api/news/:id', (req, res) => {
+app.delete('/api/news/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM news WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM news WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'News deleted' });
   } catch (err) {
     console.error('Error deleting news:', err);
@@ -847,9 +883,9 @@ app.delete('/api/news/:id', (req, res) => {
 // 7. CERTIFICATES APIS
 // ==========================================
 
-app.get('/api/certificates', (req, res) => {
+app.get('/api/certificates', async (req, res) => {
   try {
-    const certs = db.prepare('SELECT * FROM certificates ORDER BY createdAt DESC').all();
+    const certs = await db.all('SELECT * FROM certificates ORDER BY createdAt DESC');
     res.json(certs);
   } catch (err) {
     console.error('Error fetching certificates:', err);
@@ -857,25 +893,26 @@ app.get('/api/certificates', (req, res) => {
   }
 });
 
-app.post('/api/certificates', (req, res) => {
+app.post('/api/certificates', async (req, res) => {
   try {
     const data = req.body;
-    const count = db.prepare('SELECT COUNT(*) as count FROM certificates').get().count + 1;
+    const certRow = await db.get('SELECT COUNT(*) as count FROM certificates');
+    const count = Number(certRow?.count || 0) + 1;
     const seq = String(count).padStart(5, '0');
     const certNum = `TS-CERT-2026-${seq}`;
     const id = `CERT-${Date.now().toString().slice(-4)}`;
     const qrCode = `CERT-VERIFIED|${certNum}|${data.memberName}|${data.type}`;
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO certificates (id, certificateNumber, memberId, memberName, title, type, issueDate, issuedBy, description, qrCode)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `,
       id, certNum, data.memberId || '', data.memberName, data.title,
       data.type || 'APPRECIATION', data.issueDate || new Date().toISOString().split('T')[0],
       data.issuedBy || 'Tamil Sangam State Headquarters', data.description || '', qrCode
     );
 
-    const cert = db.prepare('SELECT * FROM certificates WHERE id = ?').get(id);
+    const cert = await db.get('SELECT * FROM certificates WHERE id = ?', id);
     res.status(201).json(cert);
   } catch (err) {
     console.error('Error adding certificate:', err);
@@ -883,9 +920,9 @@ app.post('/api/certificates', (req, res) => {
   }
 });
 
-app.delete('/api/certificates/:id', (req, res) => {
+app.delete('/api/certificates/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM certificates WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM certificates WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Certificate deleted' });
   } catch (err) {
     console.error('Error deleting certificate:', err);
@@ -897,9 +934,9 @@ app.delete('/api/certificates/:id', (req, res) => {
 // 8. ADMIN ACCOUNTS APIS
 // ==========================================
 
-app.get('/api/admins', (req, res) => {
+app.get('/api/admins', async (req, res) => {
   try {
-    const admins = db.prepare('SELECT id, name, username, password, role, district, createdAt FROM admins ORDER BY createdAt ASC').all();
+    const admins = await db.all('SELECT id, name, username, password, role, district, createdAt FROM admins ORDER BY createdAt ASC');
     res.json(admins);
   } catch (err) {
     console.error('Error fetching admins:', err);
@@ -907,11 +944,11 @@ app.get('/api/admins', (req, res) => {
   }
 });
 
-app.post('/api/admins', (req, res) => {
+app.post('/api/admins', async (req, res) => {
   try {
     const data = req.body;
     const cleanUsername = String(data.username || '').toLowerCase().trim();
-    const existing = db.prepare('SELECT id FROM admins WHERE LOWER(username) = ?').get(cleanUsername);
+    const existing = await db.get('SELECT id FROM admins WHERE LOWER(username) = ?', cleanUsername);
     if (existing) {
       return res.status(400).json({ error: 'Username already exists. Please choose another username.' });
     }
@@ -919,16 +956,16 @@ app.post('/api/admins', (req, res) => {
     const id = `ADMIN-${Date.now().toString().slice(-4)}`;
     const today = new Date().toISOString().split('T')[0];
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO admins (id, name, username, password, role, district, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    `,
       id, data.name, cleanUsername,
       data.password, data.role || 'DISTRICT_ADMIN',
       data.district || 'Chennai', today
     );
 
-    const admin = db.prepare('SELECT id, name, username, password, role, district, createdAt FROM admins WHERE id = ?').get(id);
+    const admin = await db.get('SELECT id, name, username, password, role, district, createdAt FROM admins WHERE id = ?', id);
     res.status(201).json(admin);
   } catch (err) {
     console.error('Error adding admin:', err);
@@ -936,9 +973,9 @@ app.post('/api/admins', (req, res) => {
   }
 });
 
-app.delete('/api/admins/:id', (req, res) => {
+app.delete('/api/admins/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM admins WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM admins WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Admin account deleted' });
   } catch (err) {
     console.error('Error deleting admin:', err);
@@ -950,9 +987,9 @@ app.delete('/api/admins/:id', (req, res) => {
 // 9. CATEGORIES APIS
 // ==========================================
 
-app.get('/api/categories', (req, res) => {
+app.get('/api/categories', async (req, res) => {
   try {
-    const categories = db.prepare('SELECT * FROM categories').all();
+    const categories = await db.all('SELECT * FROM categories');
     res.json(categories);
   } catch (err) {
     console.error('Error fetching categories:', err);
@@ -960,10 +997,10 @@ app.get('/api/categories', (req, res) => {
   }
 });
 
-app.put('/api/categories/:id/fee', (req, res) => {
+app.put('/api/categories/:id/fee', async (req, res) => {
   try {
     const { fee } = req.body;
-    db.prepare('UPDATE categories SET fee = ? WHERE id = ?').run(parseFloat(fee), req.params.id);
+    await db.run('UPDATE categories SET fee = ? WHERE id = ?', parseFloat(fee), req.params.id);
     res.json({ success: true, message: 'Category fee updated' });
   } catch (err) {
     console.error('Error updating category fee:', err);
@@ -975,9 +1012,9 @@ app.put('/api/categories/:id/fee', (req, res) => {
 // 10. GALLERY APIS
 // ==========================================
 
-app.get('/api/gallery', (req, res) => {
+app.get('/api/gallery', async (req, res) => {
   try {
-    const gallery = db.prepare('SELECT * FROM gallery ORDER BY date DESC').all();
+    const gallery = await db.all('SELECT * FROM gallery ORDER BY date DESC');
     res.json(gallery);
   } catch (err) {
     console.error('Error fetching gallery:', err);
@@ -985,18 +1022,18 @@ app.get('/api/gallery', (req, res) => {
   }
 });
 
-app.post('/api/gallery', (req, res) => {
+app.post('/api/gallery', async (req, res) => {
   try {
     const data = req.body;
     const id = `GAL-${Date.now().toString().slice(-4)}`;
     const dateStr = data.date || new Date().toISOString().split('T')[0];
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO gallery (id, title, titleTamil, category, img, description, date)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, data.title, data.titleTamil || '', data.category || 'Events', data.img, data.description || '', dateStr);
+    `, id, data.title, data.titleTamil || '', data.category || 'Events', data.img, data.description || '', dateStr);
 
-    const item = db.prepare('SELECT * FROM gallery WHERE id = ?').get(id);
+    const item = await db.get('SELECT * FROM gallery WHERE id = ?', id);
     res.status(201).json(item);
   } catch (err) {
     console.error('Error adding gallery item:', err);
@@ -1004,9 +1041,9 @@ app.post('/api/gallery', (req, res) => {
   }
 });
 
-app.delete('/api/gallery/:id', (req, res) => {
+app.delete('/api/gallery/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM gallery WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM gallery WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Gallery item deleted' });
   } catch (err) {
     console.error('Error deleting gallery item:', err);
@@ -1018,9 +1055,9 @@ app.delete('/api/gallery/:id', (req, res) => {
 // 11. PASARAI WINGS APIS
 // ==========================================
 
-app.get('/api/pasarai', (req, res) => {
+app.get('/api/pasarai', async (req, res) => {
   try {
-    const rows = db.prepare('SELECT * FROM pasarai ORDER BY id ASC').all();
+    const rows = await db.all('SELECT * FROM pasarai ORDER BY id ASC');
     const wings = rows.map(r => ({
       ...r,
       officeBearers: r.officeBearers ? JSON.parse(r.officeBearers) : []
@@ -1032,9 +1069,9 @@ app.get('/api/pasarai', (req, res) => {
   }
 });
 
-app.get('/api/pasarai/:id', (req, res) => {
+app.get('/api/pasarai/:id', async (req, res) => {
   try {
-    const row = db.prepare('SELECT * FROM pasarai WHERE id = ?').get(req.params.id);
+    const row = await db.get('SELECT * FROM pasarai WHERE id = ?', req.params.id);
     if (!row) {
       return res.status(404).json({ error: 'Pasarai wing not found' });
     }
@@ -1048,18 +1085,18 @@ app.get('/api/pasarai/:id', (req, res) => {
   }
 });
 
-app.post('/api/pasarai', (req, res) => {
+app.post('/api/pasarai', async (req, res) => {
   try {
     const data = req.body;
     const id = data.id || `PAS-${Date.now().toString().slice(-4)}`;
     const bearers = typeof data.officeBearers === 'string' ? data.officeBearers : JSON.stringify(data.officeBearers || []);
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, data.name, data.nameTamil, data.description, data.descriptionTamil, bearers, data.memberCount || 100, data.icon || 'Users', data.category || 'Youth', data.image || '');
+    `, id, data.name, data.nameTamil, data.description, data.descriptionTamil, bearers, data.memberCount || 100, data.icon || 'Users', data.category || 'Youth', data.image || '');
 
-    const wing = db.prepare('SELECT * FROM pasarai WHERE id = ?').get(id);
+    const wing = await db.get('SELECT * FROM pasarai WHERE id = ?', id);
     res.status(201).json({
       ...wing,
       officeBearers: wing.officeBearers ? JSON.parse(wing.officeBearers) : []
@@ -1070,9 +1107,9 @@ app.post('/api/pasarai', (req, res) => {
   }
 });
 
-app.delete('/api/pasarai/:id', (req, res) => {
+app.delete('/api/pasarai/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM pasarai WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM pasarai WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Pasarai wing deleted' });
   } catch (err) {
     console.error('Error deleting pasarai:', err);
@@ -1084,7 +1121,7 @@ app.delete('/api/pasarai/:id', (req, res) => {
 // 12. NOTIFICATIONS & DISPATCHED MESSAGES LOG
 // ==========================================
 
-app.get('/api/notifications', (req, res) => {
+app.get('/api/notifications', async (req, res) => {
   try {
     const { mobile, email, role } = req.query;
     let query = 'SELECT * FROM notifications WHERE 1=1';
@@ -1108,7 +1145,7 @@ app.get('/api/notifications', (req, res) => {
     }
 
     query += ' ORDER BY createdAt DESC LIMIT 50';
-    const notifications = db.prepare(query).all(...params);
+    const notifications = await db.all(query, ...params);
     res.json(notifications);
   } catch (err) {
     console.error('Error fetching notifications:', err);
@@ -1116,9 +1153,9 @@ app.get('/api/notifications', (req, res) => {
   }
 });
 
-app.put('/api/notifications/:id/read', (req, res) => {
+app.put('/api/notifications/:id/read', async (req, res) => {
   try {
-    db.prepare('UPDATE notifications SET isRead = 1 WHERE id = ?').run(req.params.id);
+    await db.run('UPDATE notifications SET isRead = 1 WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Notification marked as read' });
   } catch (err) {
     console.error('Error updating notification:', err);
@@ -1127,9 +1164,9 @@ app.put('/api/notifications/:id/read', (req, res) => {
 });
 
 // Get Live Message Audit Logs (Simulated SMS / WhatsApp / Email)
-app.get('/api/messages/logs', (req, res) => {
+app.get('/api/messages/logs', async (req, res) => {
   try {
-    const logs = db.prepare('SELECT * FROM messages_log ORDER BY createdAt DESC LIMIT 100').all();
+    const logs = await db.all('SELECT * FROM messages_log ORDER BY createdAt DESC LIMIT 100');
     res.json(logs);
   } catch (err) {
     console.error('Error fetching message logs:', err);
@@ -1142,7 +1179,7 @@ app.get('/api/messages/logs', (req, res) => {
 // ==========================================
 
 // Submit new contact inquiry
-app.post('/api/contact', (req, res) => {
+app.post('/api/contact', async (req, res) => {
   try {
     const { name, mobile, email, district, message } = req.body;
     if (!name || !mobile || !message) {
@@ -1150,13 +1187,13 @@ app.post('/api/contact', (req, res) => {
     }
 
     const id = `INQ-${Date.now().toString().slice(-6)}`;
-    db.prepare(`
+    await db.run(`
       INSERT INTO contact_messages (id, name, mobile, email, district, message, status)
       VALUES (?, ?, ?, ?, ?, ?, 'NEW')
-    `).run(id, name.trim(), mobile.trim(), email?.trim() || '', district || 'Tamil Nadu', message.trim());
+    `, id, name.trim(), mobile.trim(), email?.trim() || '', district || 'Tamil Nadu', message.trim());
 
     // Notification for Admin
-    createNotification({
+    await createNotification({
       title: 'New Help & Contact Inquiry',
       message: `Inquiry #${id} from ${name} (${district || 'Tamil Nadu'}, ${mobile}): "${message.slice(0, 50)}..."`,
       type: 'SYSTEM',
@@ -1165,7 +1202,7 @@ app.post('/api/contact', (req, res) => {
     });
 
     // SMS/WhatsApp acknowledgement log for User
-    dispatchMessage({
+    await dispatchMessage({
       recipient: mobile,
       recipientType: 'USER',
       channel: 'SMS',
@@ -1185,9 +1222,9 @@ app.post('/api/contact', (req, res) => {
 });
 
 // Get all contact messages for admin
-app.get('/api/contact', (req, res) => {
+app.get('/api/contact', async (req, res) => {
   try {
-    const messages = db.prepare('SELECT * FROM contact_messages ORDER BY createdAt DESC').all();
+    const messages = await db.all('SELECT * FROM contact_messages ORDER BY createdAt DESC');
     res.json(messages);
   } catch (err) {
     console.error('Error fetching contact messages:', err);
@@ -1198,13 +1235,13 @@ app.get('/api/contact', (req, res) => {
 // Resolve contact message & notify user
 app.put('/api/contact/:id/resolve', async (req, res) => {
   try {
-    const inquiry = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(req.params.id);
+    const inquiry = await db.get('SELECT * FROM contact_messages WHERE id = ?', req.params.id);
     if (!inquiry) {
       return res.status(404).json({ error: 'Inquiry not found' });
     }
 
-    db.prepare("UPDATE contact_messages SET status = 'RESOLVED' WHERE id = ?").run(req.params.id);
-    const updatedInquiry = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(req.params.id);
+    await db.run("UPDATE contact_messages SET status = 'RESOLVED' WHERE id = ?", req.params.id);
+    const updatedInquiry = await db.get('SELECT * FROM contact_messages WHERE id = ?', req.params.id);
 
     await notifyContactResolved({ inquiry: updatedInquiry || inquiry });
 
@@ -1216,9 +1253,9 @@ app.put('/api/contact/:id/resolve', async (req, res) => {
 });
 
 // Delete contact message
-app.delete('/api/contact/:id', (req, res) => {
+app.delete('/api/contact/:id', async (req, res) => {
   try {
-    db.prepare('DELETE FROM contact_messages WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM contact_messages WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Inquiry deleted' });
   } catch (err) {
     console.error('Error deleting contact message:', err);
@@ -1227,34 +1264,39 @@ app.delete('/api/contact/:id', (req, res) => {
 });
 
 // Get SMS Gateway Status & Settings
-app.get('/api/settings/sms', (req, res) => {
-  const fast2smsKey = process.env.FAST2SMS_API_KEY || getSetting('fast2sms_api_key');
-  const twofactorKey = process.env.TWOFACTOR_API_KEY || getSetting('twofactor_api_key');
-  const twilioSid = process.env.TWILIO_ACCOUNT_SID || getSetting('twilio_account_sid');
+app.get('/api/settings/sms', async (req, res) => {
+  try {
+    const fast2smsKey = process.env.FAST2SMS_API_KEY || (await getSetting('fast2sms_api_key'));
+    const twofactorKey = process.env.TWOFACTOR_API_KEY || (await getSetting('twofactor_api_key'));
+    const twilioSid = process.env.TWILIO_ACCOUNT_SID || (await getSetting('twilio_account_sid'));
 
-  res.json({
-    fast2smsConfigured: !!fast2smsKey,
-    twofactorConfigured: !!twofactorKey,
-    twilioConfigured: !!twilioSid,
-    activeProvider: fast2smsKey ? 'Fast2SMS (India)' : twofactorKey ? '2Factor.in (India)' : twilioSid ? 'Twilio (Global)' : 'Simulated Gateway (Ready to Activate)',
-    senderId: 'TAMSNG',
-    instructions: {
-      fast2sms: 'Sign up at fast2sms.com, get ₹50 free wallet credits and copy Dev API Key',
-      twofactor: 'Sign up at 2factor.in, copy API Key (gives 100 free SMS OTPs)',
-      twilio: 'Sign up at twilio.com, copy Account SID, Auth Token and Phone Number'
-    }
-  });
+    res.json({
+      fast2smsConfigured: !!fast2smsKey,
+      twofactorConfigured: !!twofactorKey,
+      twilioConfigured: !!twilioSid,
+      activeProvider: fast2smsKey ? 'Fast2SMS (India)' : twofactorKey ? '2Factor.in (India)' : twilioSid ? 'Twilio (Global)' : 'Simulated Gateway (Ready to Activate)',
+      senderId: 'TAMSNG',
+      instructions: {
+        fast2sms: 'Sign up at fast2sms.com, get ₹50 free wallet credits and copy Dev API Key',
+        twofactor: 'Sign up at 2factor.in, copy API Key (gives 100 free SMS OTPs)',
+        twilio: 'Sign up at twilio.com, copy Account SID, Auth Token and Phone Number'
+      }
+    });
+  } catch (err) {
+    console.error('Error getting SMS settings:', err);
+    res.status(500).json({ error: 'Failed to load SMS settings' });
+  }
 });
 
 // Update SMS Gateway Settings
-app.post('/api/settings/sms', (req, res) => {
+app.post('/api/settings/sms', async (req, res) => {
   try {
     const { fast2sms_api_key, twofactor_api_key, twilio_account_sid, twilio_auth_token, twilio_phone_number } = req.body;
-    if (fast2sms_api_key !== undefined) setSetting('fast2sms_api_key', fast2sms_api_key.trim());
-    if (twofactor_api_key !== undefined) setSetting('twofactor_api_key', twofactor_api_key.trim());
-    if (twilio_account_sid !== undefined) setSetting('twilio_account_sid', twilio_account_sid.trim());
-    if (twilio_auth_token !== undefined) setSetting('twilio_auth_token', twilio_auth_token.trim());
-    if (twilio_phone_number !== undefined) setSetting('twilio_phone_number', twilio_phone_number.trim());
+    if (fast2sms_api_key !== undefined) await setSetting('fast2sms_api_key', fast2sms_api_key.trim());
+    if (twofactor_api_key !== undefined) await setSetting('twofactor_api_key', twofactor_api_key.trim());
+    if (twilio_account_sid !== undefined) await setSetting('twilio_account_sid', twilio_account_sid.trim());
+    if (twilio_auth_token !== undefined) await setSetting('twilio_auth_token', twilio_auth_token.trim());
+    if (twilio_phone_number !== undefined) await setSetting('twilio_phone_number', twilio_phone_number.trim());
 
     res.json({ success: true, message: 'SMS Gateway settings updated in database' });
   } catch (err) {
@@ -1278,9 +1320,9 @@ app.post('/api/settings/test-sms', async (req, res) => {
 });
 
 // Get Live Message / Dispatch Logs
-app.get(['/api/messages', '/api/messages/logs'], (req, res) => {
+app.get(['/api/messages', '/api/messages/logs'], async (req, res) => {
   try {
-    const logs = db.prepare('SELECT * FROM messages_log ORDER BY createdAt DESC LIMIT 50').all();
+    const logs = await db.all('SELECT * FROM messages_log ORDER BY createdAt DESC LIMIT 50');
     res.json(logs);
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch message logs' });
@@ -1304,13 +1346,23 @@ if (fs.existsSync(distPath)) {
   });
 }
 
-// Start Express Server
-app.listen(PORT, () => {
-  console.log(`\n======================================================`);
-  console.log(`🚀 Tamil Sangam Backend Server running on port ${PORT}`);
-  console.log(`📦 Database: SQLite connected at server/data/tamil_sangam.db`);
-  console.log(`🔗 Web Application: http://localhost:${PORT}`);
-  console.log(`🔗 API Dashboard:   http://localhost:${PORT}/api`);
-  console.log(`🔗 Health Check:     http://localhost:${PORT}/api/health`);
-  console.log(`======================================================\n`);
-});
+// Initialize Database & Start Express Server
+async function startServer() {
+  try {
+    await initDatabase();
+    app.listen(PORT, () => {
+      console.log(`\n======================================================`);
+      console.log(`🚀 Tamil Sangam Backend Server running on port ${PORT}`);
+      console.log(`📦 Database: ${dbLabel}`);
+      console.log(`🔗 Web Application: http://localhost:${PORT}`);
+      console.log(`🔗 API Dashboard:   http://localhost:${PORT}/api`);
+      console.log(`🔗 Health Check:     http://localhost:${PORT}/api/health`);
+      console.log(`======================================================\n`);
+    });
+  } catch (err) {
+    console.error('❌ Failed to initialize database or start server:', err);
+    process.exit(1);
+  }
+}
+
+startServer();
