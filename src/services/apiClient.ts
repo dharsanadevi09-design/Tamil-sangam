@@ -339,6 +339,37 @@ export const api = {
       body: JSON.stringify({ mobile })
     }),
 
+  getEmailSettings: () =>
+    request<{
+      smtpConfigured: boolean;
+      smtpHost: string;
+      smtpPort: string;
+      smtpUser: string;
+      smtpFrom: string;
+      adminEmail: string;
+      adminMobile: string;
+    }>('/settings/email'),
+
+  updateEmailSettings: (data: {
+    smtp_host?: string;
+    smtp_port?: string;
+    smtp_user?: string;
+    smtp_pass?: string;
+    smtp_from?: string;
+    admin_email?: string;
+    admin_mobile?: string;
+  }) =>
+    request<{ success: boolean; message: string }>('/settings/email', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
+
+  testEmailDispatch: (email?: string) =>
+    request<{ success: boolean; message: string; recipient: string }>('/settings/test-email', {
+      method: 'POST',
+      body: JSON.stringify({ email })
+    }),
+
   // Contact Messages & Inquiries
   sendContactMessage: (data: { name: string; mobile: string; email?: string; district: string; message: string }) =>
     request<{ success: boolean; message: string; id: string }>('/contact', {

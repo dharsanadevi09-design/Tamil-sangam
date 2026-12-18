@@ -8,17 +8,19 @@ import { db, initDatabase, dbLabel, isPostgres } from './db.js';
 import { 
   generateAndSaveOtp, 
   verifyOtpCode, 
-  dispatchMessage, 
-  createNotification, 
   notifyMembershipPayment, 
   notifyMembershipApproval, 
   notifyMembershipRejection, 
   notifyDonation,
+  notifyContactSubmitted,
   notifyContactResolved,
   notifyMemberLogin,
   notifyEventRegistration,
   getSetting,
-  setSetting
+  setSetting,
+  resetEmailTransporter,
+  getAdminNotificationContacts,
+  sendTestEmail
 } from './notificationService.js';
 
 dotenv.config();
@@ -1187,28 +1189,22 @@ app.post('/api/contact', async (req, res) => {
     }
 
     const id = `INQ-${Date.now().toString().slice(-6)}`;
+    const inquiry = {
+      id,
+      name: name.trim(),
+      mobile: mobile.trim(),
+      email: email?.trim() || '',
+      district: district || 'Tamil Nadu',
+      message: message.trim()
+    };
+
     await db.run(`
       INSERT INTO contact_messages (id, name, mobile, email, district, message, status)
       VALUES (?, ?, ?, ?, ?, ?, 'NEW')
-    `, id, name.trim(), mobile.trim(), email?.trim() || '', district || 'Tamil Nadu', message.trim());
+    `, inquiry.id, inquiry.name, inquiry.mobile, inquiry.email, inquiry.district, inquiry.message);
 
-    // Notification for Admin
-    await createNotification({
-      title: 'New Help & Contact Inquiry',
-      message: `Inquiry #${id} from ${name} (${district || 'Tamil Nadu'}, ${mobile}): "${message.slice(0, 50)}..."`,
-      type: 'SYSTEM',
-      recipientMobile: mobile,
-      targetRole: 'ADMIN'
-    });
-
-    // SMS/WhatsApp acknowledgement log for User
-    await dispatchMessage({
-      recipient: mobile,
-      recipientType: 'USER',
-      channel: 'SMS',
-      subject: 'Tamil Sangam Help Desk Acknowledgement',
-      message: `[தமிழ் சங்கம் தமிழ்நாடு] வணக்கம் ${name}! உங்களின் செய்தி பெறப்பட்டது (குறிப்பு எண்: ${id}). எங்கள் மாநில தலைமைச் செயலகம் விரைவில் தொடர்பு கொள்ளும். / Thank you ${name}! Your inquiry ${id} has been registered.`
-    });
+    // Notify User (SMS + Email) & Admin (In-app Notification + Email + SMS)
+    await notifyContactSubmitted({ inquiry });
 
     res.status(201).json({
       success: true,
@@ -1316,6 +1312,63 @@ app.post('/api/settings/test-sms', async (req, res) => {
     res.json({ success: true, message: `Test random OTP dispatched to +91 ${cleanMobile}`, mobile: cleanMobile, isRealSmsActive: result.isRealSmsGatewayActive });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Get Email (SMTP) & Admin Notification Settings
+app.get('/api/settings/email', async (req, res) => {
+  try {
+    const smtpUser = process.env.SMTP_USER || (await getSetting('smtp_user')) || '';
+    const smtpPass = process.env.SMTP_PASS || (await getSetting('smtp_pass')) || '';
+    const smtpHost = process.env.SMTP_HOST || (await getSetting('smtp_host')) || (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+    const smtpPort = process.env.SMTP_PORT || (await getSetting('smtp_port')) || '587';
+    const smtpFrom = process.env.SMTP_FROM || (await getSetting('smtp_from')) || '';
+    const { adminEmail, adminMobile } = await getAdminNotificationContacts();
+
+    res.json({
+      smtpConfigured: !!(smtpHost && smtpUser && smtpPass),
+      smtpHost,
+      smtpPort,
+      smtpUser,
+      smtpFrom,
+      adminEmail,
+      adminMobile
+    });
+  } catch (err) {
+    console.error('Error loading email settings:', err);
+    res.status(500).json({ error: 'Failed to load email settings' });
+  }
+});
+
+// Update Email (SMTP) & Admin Alert Settings
+app.post('/api/settings/email', async (req, res) => {
+  try {
+    const { smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from, admin_email, admin_mobile } = req.body || {};
+    if (smtp_host !== undefined) await setSetting('smtp_host', String(smtp_host).trim());
+    if (smtp_port !== undefined) await setSetting('smtp_port', String(smtp_port).trim() || '587');
+    if (smtp_user !== undefined) await setSetting('smtp_user', String(smtp_user).trim());
+    if (smtp_pass !== undefined && String(smtp_pass).trim()) await setSetting('smtp_pass', String(smtp_pass).trim());
+    if (smtp_from !== undefined) await setSetting('smtp_from', String(smtp_from).trim());
+    if (admin_email !== undefined) await setSetting('admin_email', String(admin_email).trim());
+    if (admin_mobile !== undefined) await setSetting('admin_mobile', String(admin_mobile).replace(/\D/g, '').slice(-10));
+
+    resetEmailTransporter();
+    res.json({ success: true, message: 'Email & Admin Alert settings saved in database' });
+  } catch (err) {
+    console.error('Error saving email settings:', err);
+    res.status(500).json({ error: 'Failed to update email settings' });
+  }
+});
+
+// Test Live Email Dispatch
+app.post('/api/settings/test-email', async (req, res) => {
+  try {
+    const { email } = req.body || {};
+    const result = await sendTestEmail(email);
+    res.json({ success: true, message: `Test email sent successfully to ${result.recipient}`, recipient: result.recipient });
+  } catch (err) {
+    console.error('Error sending test email:', err);
+    res.status(400).json({ error: err.message || 'Failed to send test email' });
   }
 });
 

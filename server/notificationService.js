@@ -30,32 +30,93 @@ export async function setSetting(key, value) {
 // Lazily create Nodemailer Transporter if SMTP credentials exist
 let emailTransporter = null;
 let transporterChecked = false;
+
+export function resetEmailTransporter() {
+  emailTransporter = null;
+  transporterChecked = false;
+}
+
+async function resolveSmtpConfig() {
+  const smtpUser = process.env.SMTP_USER || (await getSetting('smtp_user')) || '';
+  const smtpPass = process.env.SMTP_PASS || (await getSetting('smtp_pass')) || '';
+  let smtpHost = process.env.SMTP_HOST || (await getSetting('smtp_host')) || '';
+  if (!smtpHost && smtpUser.toLowerCase().endsWith('@gmail.com')) {
+    smtpHost = 'smtp.gmail.com';
+  }
+  const smtpPort = Number(process.env.SMTP_PORT || (await getSetting('smtp_port'))) || 587;
+  const secureSetting = process.env.SMTP_SECURE || (await getSetting('smtp_secure'));
+  const smtpSecure = secureSetting === 'true' || smtpPort === 465;
+  const smtpFrom = process.env.SMTP_FROM || (await getSetting('smtp_from')) || (smtpUser ? `"தமிழ் சங்கம் தமிழ்நாடு" <${smtpUser}>` : '"தமிழ் சங்கம் தமிழ்நாடு" <noreply@tamilsangamtn.org>');
+  return { smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass, smtpFrom };
+}
+
 async function getEmailTransporter() {
   if (emailTransporter) return emailTransporter;
   if (transporterChecked) return null;
   transporterChecked = true;
 
-  const smtpHost = process.env.SMTP_HOST || await getSetting('smtp_host');
-  const smtpUser = process.env.SMTP_USER || await getSetting('smtp_user');
-  const smtpPass = process.env.SMTP_PASS || await getSetting('smtp_pass');
+  const { smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass } = await resolveSmtpConfig();
 
   if (smtpHost && smtpUser && smtpPass) {
     try {
       emailTransporter = nodemailer.createTransport({
         host: smtpHost,
-        port: Number(process.env.SMTP_PORT || await getSetting('smtp_port')) || 587,
-        secure: process.env.SMTP_SECURE === 'true' || (await getSetting('smtp_secure')) === 'true',
+        port: smtpPort,
+        secure: smtpSecure,
         auth: {
           user: smtpUser,
           pass: smtpPass
         }
       });
-      console.log('📧 SMTP Email Transporter configured successfully');
+      console.log(`📧 SMTP Email Transporter configured successfully (${smtpHost}:${smtpPort})`);
     } catch (err) {
       console.warn('⚠️ SMTP Email Transporter setup error:', err.message);
     }
   }
   return emailTransporter;
+}
+
+export async function getAdminNotificationContacts() {
+  const adminEmail = (process.env.ADMIN_EMAIL || (await getSetting('admin_email')) || '').trim();
+  const rawMobile = (process.env.ADMIN_MOBILE || (await getSetting('admin_mobile')) || '').trim();
+  const adminMobile = rawMobile.replace(/\D/g, '').slice(-10);
+  return { adminEmail, adminMobile: adminMobile.length === 10 ? adminMobile : '' };
+}
+
+export async function sendTestEmail(targetEmail) {
+  const { adminEmail } = await getAdminNotificationContacts();
+  const recipient = (targetEmail || adminEmail || '').trim();
+  if (!recipient || !recipient.includes('@')) {
+    throw new Error('Valid recipient or Admin email address is required');
+  }
+
+  resetEmailTransporter();
+  const transporter = await getEmailTransporter();
+  if (!transporter) {
+    throw new Error('SMTP is not configured. Set SMTP Host, Email User, and App Password first.');
+  }
+
+  const { smtpFrom } = await resolveSmtpConfig();
+  const subject = '[தமிழ் சங்கம்] SMTP Test Email - Notification Gateway Active';
+  const text = 'Vanakkam! Your Tamil Sangam SMTP email notification setup is active and working properly.';
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 540px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+      <h2 style="color: #8B1E26; margin-top: 0;">தமிழ் சங்கம் தமிழ்நாடு</h2>
+      <p>வணக்கம்! உங்களின் <strong>Email (SMTP) Notification</strong> அமைப்பு வெற்றிகரமாக செயல்படுகிறது.</p>
+      <p style="font-size: 13px; color: #475569;">Contact form inquiries, membership payments, donations, and event registrations will now send real email alerts.</p>
+    </div>
+  `;
+
+  await transporter.sendMail({ from: smtpFrom, to: recipient, subject, text, html });
+  await db.run(
+    `INSERT INTO messages_log (id, recipient, recipientType, channel, subject, message, status)
+     VALUES (?, ?, 'ADMIN', 'EMAIL', ?, ?, 'SENT')`,
+    `MSG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    recipient,
+    subject,
+    text
+  );
+  return { recipient };
 }
 
 // ----------------------------------------------------
@@ -220,8 +281,9 @@ export async function dispatchMessage({ recipient, recipientType = 'USER', chann
   const transporter = channel === 'EMAIL' ? await getEmailTransporter() : null;
   if (channel === 'EMAIL' && transporter && recipient && recipient.includes('@')) {
     try {
+      const { smtpFrom } = await resolveSmtpConfig();
       await transporter.sendMail({
-        from: process.env.SMTP_FROM || (await getSetting('smtp_from')) || '"தமிழ் சங்கம் தமிழ்நாடு" <noreply@tamilsangamtn.org>',
+        from: smtpFrom,
         to: recipient,
         subject: subject,
         text: message,
@@ -231,9 +293,48 @@ export async function dispatchMessage({ recipient, recipientType = 'USER', chann
     } catch (mailErr) {
       console.warn(`⚠️ Live email delivery failed to ${recipient}:`, mailErr.message);
     }
+  } else if (channel === 'EMAIL') {
+    console.log(`📧 [LOGGED EMAIL - Configure SMTP to deliver] To: ${recipient} | Subject: ${subject}`);
   }
 
   return { id, recipient, channel, status: 'SENT', message };
+}
+
+// Unified Admin Alert Dispatcher (In-App + SMS + Email if configured)
+export async function notifyAdmin({ title, message, type = 'SYSTEM', recipientMobile = null, subject, emailHtml }) {
+  await createNotification({
+    title,
+    message,
+    type,
+    recipientMobile,
+    targetRole: 'ADMIN'
+  });
+
+  const { adminEmail, adminMobile } = await getAdminNotificationContacts();
+  await dispatchMessage({
+    recipient: adminMobile || 'STATE-ADMIN-HQ',
+    recipientType: 'ADMIN',
+    channel: 'SMS',
+    subject: subject || title,
+    message
+  });
+
+  if (adminEmail) {
+    await dispatchMessage({
+      recipient: adminEmail,
+      recipientType: 'ADMIN',
+      channel: 'EMAIL',
+      subject: `[Tamil Sangam Admin] ${subject || title}`,
+      message,
+      html: emailHtml || `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #8B1E26; margin-top: 0;">தமிழ் சங்கம் - Admin Alert</h2>
+          <h3 style="margin: 8px 0;">${title}</h3>
+          <p style="white-space: pre-line; color: #1e293b;">${message}</p>
+        </div>
+      `
+    });
+  }
 }
 
 // Create a system notification in DB
@@ -428,23 +529,22 @@ export async function notifyMembershipPayment({ member, amount, paymentMethod, t
     });
   }
 
-  // 3. Send Notification to Admin
-  const adminMsg = `[தமிழ் சங்கம் நிர்வாகி அறிவிப்பு] புதிய உறுப்பினர் கட்டணம் செலுத்தப்பட்டுள்ளது! பெயர்: ${member.fullName}, மாவட்டம்: ${member.district}, அலைபேசி: ${member.mobile}, கட்டணம்: ₹${amount} (${paymentMethod}). விண்ணப்ப எண்: ${member.id}. ஒப்புதல் அளிக்க Pending Applications-ஐப் பார்வையிடவும்.`;
-  
-  await dispatchMessage({
-    recipient: 'STATE-ADMIN-HQ',
-    recipientType: 'ADMIN',
-    channel: 'SMS',
-    subject: 'New Paid Application - Admin Pending Review',
-    message: adminMsg
-  });
+  // 3. Send Notification, SMS & Email to Admin
+  const adminMsg = `[தமிழ் சங்கம் நிர்வாகி அறிவிப்பு] புதிய உறுப்பினர் கட்டணம் செலுத்தப்பட்டுள்ளது! பெயர்: ${member.fullName}, மாவட்டம்: ${member.district}, அலைபேசி: ${member.mobile}, மின்னஞ்சல்: ${member.email || 'N/A'}, கட்டணம்: ₹${amount} (${paymentMethod}, Txn: ${txn}). விண்ணப்ப எண்: ${member.id}.`;
 
-  await createNotification({
+  await notifyAdmin({
     title: 'New Member Fee Paid - Pending Approval',
-    message: `Received ₹${amount} from ${member.fullName} (${member.district}). Application #${member.id} waiting for ${member.district} District Admin approval.`,
+    message: `Received ₹${amount} from ${member.fullName} (${member.district}, ${member.mobile}). Application #${member.id} waiting for ${member.district} District Admin approval.`,
     type: 'MEMBERSHIP',
     recipientMobile: member.mobile,
-    targetRole: 'ADMIN'
+    subject: `New Membership Payment (${member.district}) - ${member.id}`,
+    emailHtml: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #8B1E26; margin-top: 0;">New Paid Membership Application</h2>
+        <p><strong>Name:</strong> ${member.fullName}<br><strong>Mobile:</strong> ${member.mobile}<br><strong>Email:</strong> ${member.email || 'N/A'}<br><strong>District:</strong> ${member.district}<br><strong>Amount:</strong> ₹${amount} (${paymentMethod})<br><strong>Txn ID:</strong> ${txn}<br><strong>Ref:</strong> ${member.id}</p>
+        <p style="font-size: 12px; color: #64748b;">${adminMsg}</p>
+      </div>
+    `
   });
 
   await createNotification({
@@ -620,6 +720,14 @@ export async function notifyDonation({ donation }) {
     recipientEmail: donation.email,
     targetRole: 'USER'
   });
+
+  await notifyAdmin({
+    title: `New Donation Received: ₹${donation.amount}`,
+    message: `Donor: ${donation.donorName} (${donation.mobile || 'No mobile'}, ${donation.email || 'No email'}). Purpose: ${donation.purpose}. Receipt #${donation.receiptNumber}.`,
+    type: 'DONATION',
+    recipientMobile: donation.mobile || null,
+    subject: `New Donation ₹${donation.amount} - ${donation.receiptNumber}`
+  });
 }
 
 // TRIGGER: Member Login Notification
@@ -695,6 +803,73 @@ export async function notifyEventRegistration({ event, registration }) {
     recipientMobile: registration.memberMobile,
     recipientEmail: registration.memberEmail || null,
     targetRole: 'USER'
+  });
+
+  await notifyAdmin({
+    title: `New Event Registration: ${eventTitle}`,
+    message: `${registration.memberName} (${registration.memberMobile}, ${registration.district || event?.district || 'Tamil Nadu'}) registered for "${eventTitle}" (${registration.ticketsCount || 1} ticket(s)). Ref: ${registration.id}.`,
+    type: 'EVENT',
+    recipientMobile: registration.memberMobile,
+    subject: `New Event Registration - ${registration.id}`
+  });
+}
+
+// TRIGGER: Contact Inquiry Submitted (Send confirmation to User + Full Details to Admin)
+export async function notifyContactSubmitted({ inquiry }) {
+  const { id, name, mobile, email, district, message } = inquiry;
+
+  // User SMS acknowledgement
+  await dispatchMessage({
+    recipient: mobile,
+    recipientType: 'USER',
+    channel: 'SMS',
+    subject: 'Tamil Sangam Help Desk Acknowledgement',
+    message: `[தமிழ் சங்கம் தமிழ்நாடு] வணக்கம் ${name}! உங்களின் செய்தி பெறப்பட்டது (குறிப்பு எண்: ${id}). எங்கள் மாநில தலைமைச் செயலகம் விரைவில் தொடர்பு கொள்ளும். / Thank you ${name}! Your inquiry ${id} has been registered.`
+  });
+
+  // User Email acknowledgement (if email provided)
+  if (email && email.includes('@')) {
+    await dispatchMessage({
+      recipient: email,
+      recipientType: 'USER',
+      channel: 'EMAIL',
+      subject: `[தமிழ் சங்கம்] உங்களின் உதவி/தொடர்பு செய்தி பெறப்பட்டது - Ref: ${id}`,
+      message: `வணக்கம் ${name}, உங்களின் செய்தி (குறிப்பு எண்: ${id}) பெறப்பட்டது. எங்கள் நிர்வாகம் விரைவில் தொடர்பு கொள்ளும்.`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 580px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #8B1E26; margin-top: 0;">தமிழ் சங்கம் தமிழ்நாடு</h2>
+          <p>வணக்கம் <strong>${name}</strong>,</p>
+          <p>உங்களின் தொடர்பு செய்தி வெற்றிகரமாக பெறப்பட்டது (குறிப்பு எண்: <strong>${id}</strong>).</p>
+          <div style="background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; font-size: 13px; color: #334155;">
+            ${message}
+          </div>
+          <p style="font-size: 12px; color: #64748b; margin-top: 16px;">நன்றி,<br><strong>தமிழ் சங்கம் உதவி மையம்</strong></p>
+        </div>
+      `
+    });
+  }
+
+  // Admin In-App Notification + SMS + Full Contact Details Email
+  await notifyAdmin({
+    title: 'New Help & Contact Inquiry',
+    message: `Inquiry #${id} from ${name} (${district || 'Tamil Nadu'} | Mobile: ${mobile}${email ? ` | Email: ${email}` : ''}): "${message}"`,
+    type: 'SYSTEM',
+    recipientMobile: mobile,
+    subject: `New Contact Inquiry #${id} from ${name} (${district || 'Tamil Nadu'})`,
+    emailHtml: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #8B1E26; color: #fff; padding: 18px 22px;">
+          <h2 style="margin: 0; font-size: 18px;">New Contact Inquiry #${id}</h2>
+        </div>
+        <div style="padding: 20px; color: #1e293b;">
+          <p style="margin: 0 0 8px;"><strong>Name:</strong> ${name}</p>
+          <p style="margin: 0 0 8px;"><strong>Mobile:</strong> ${mobile}</p>
+          <p style="margin: 0 0 8px;"><strong>Email:</strong> ${email || 'Not provided'}</p>
+          <p style="margin: 0 0 12px;"><strong>District:</strong> ${district || 'Tamil Nadu'}</p>
+          <div style="background: #f8fafc; padding: 14px; border-left: 4px solid #8B1E26; border-radius: 6px; white-space: pre-line;">${message}</div>
+        </div>
+      </div>
+    `
   });
 }
 

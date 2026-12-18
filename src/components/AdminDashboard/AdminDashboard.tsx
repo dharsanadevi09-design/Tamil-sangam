@@ -41,7 +41,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [contactMessagesList, setContactMessagesList] = useState<ContactMessage[]>([]);
   const [messageLogs, setMessageLogs] = useState<any[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [messagesFilterChannel, setMessagesFilterChannel] = useState<'ALL' | 'SMS' | 'WHATSAPP'>('ALL');
+  const [messagesFilterChannel, setMessagesFilterChannel] = useState<'ALL' | 'SMS' | 'EMAIL' | 'WHATSAPP'>('ALL');
 
   // SMS Gateway States
   const [smsGatewaySettings, setSmsGatewaySettings] = useState<{
@@ -55,6 +55,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [testMobileInput, setTestMobileInput] = useState('');
   const [isSendingTestSms, setIsSendingTestSms] = useState(false);
   const [isSavingSmsSettings, setIsSavingSmsSettings] = useState(false);
+
+  // Email (SMTP) & Admin Alert States
+  const [emailSettings, setEmailSettings] = useState<{
+    smtpConfigured: boolean;
+    smtpHost: string;
+    smtpPort: string;
+    smtpUser: string;
+    smtpFrom: string;
+    adminEmail: string;
+    adminMobile: string;
+  } | null>(null);
+  const [smtpHostInput, setSmtpHostInput] = useState('smtp.gmail.com');
+  const [smtpPortInput, setSmtpPortInput] = useState('587');
+  const [smtpUserInput, setSmtpUserInput] = useState('');
+  const [smtpPassInput, setSmtpPassInput] = useState('');
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminMobileInput, setAdminMobileInput] = useState('');
+  const [testEmailInput, setTestEmailInput] = useState('');
+  const [isSavingEmailSettings, setIsSavingEmailSettings] = useState(false);
+  const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
 
   const [inspectMember, setInspectMember] = useState<MemberApplication | null>(null);
   const [zoomedAadhaarUrl, setZoomedAadhaarUrl] = useState<string | null>(null);
@@ -178,6 +198,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (logs) setMessageLogs(logs);
       if (contacts) setContactMessagesList(contacts);
       api.getSmsSettings().then(setSmsGatewaySettings).catch(() => {});
+      api.getEmailSettings().then((res) => {
+        setEmailSettings(res);
+        if (res.smtpHost) setSmtpHostInput(res.smtpHost);
+        if (res.smtpPort) setSmtpPortInput(res.smtpPort);
+        if (res.smtpUser) setSmtpUserInput(res.smtpUser);
+        if (res.adminEmail) {
+          setAdminEmailInput(res.adminEmail);
+          setTestEmailInput(prev => prev || res.adminEmail);
+        }
+        if (res.adminMobile) setAdminMobileInput(res.adminMobile);
+      }).catch(() => {});
     } catch (err) {
       console.warn('Backend refresh fallback to local storage:', err);
       setMembersList(getMembers());
@@ -1758,12 +1789,181 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
+          {/* Email (SMTP) & Admin Notification Settings Card */}
+          <div className="bg-gradient-to-r from-indigo-50 to-sky-50 dark:from-slate-900 dark:to-slate-900 border border-indigo-200 dark:border-indigo-900/60 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Mail className="w-5 h-5 text-indigo-700 dark:text-indigo-400" />
+                  <h4 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
+                    மின்னஞ்சல் (SMTP) & நிர்வாகி அறிவிப்பு அமைப்புகள் / Email & Admin Alert Configuration
+                  </h4>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-gray-300 mt-1">
+                  Contact inquiries, membership payments, donations, and event registrations automatically notify your Admin Email / Mobile and send user confirmations via Gmail SMTP.
+                </p>
+              </div>
+
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider shrink-0 ${
+                emailSettings?.smtpConfigured
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300'
+                  : 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300'
+              }`}>
+                <span className={`w-2 h-2 rounded-full ${emailSettings?.smtpConfigured ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+                <span>{emailSettings?.smtpConfigured ? 'SMTP Email Active' : 'SMTP Not Configured'}</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Admin Email (Receives All Alerts)
+                </label>
+                <input
+                  type="email"
+                  placeholder="admin@gmail.com"
+                  value={adminEmailInput}
+                  onChange={(e) => setAdminEmailInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Admin Mobile (10-digit SMS Alerts)
+                </label>
+                <input
+                  type="tel"
+                  maxLength={10}
+                  placeholder="e.g. 9840123456"
+                  value={adminMobileInput}
+                  onChange={(e) => setAdminMobileInput(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  SMTP Host & Port
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="smtp.gmail.com"
+                    value={smtpHostInput}
+                    onChange={(e) => setSmtpHostInput(e.target.value)}
+                    className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                  <input
+                    type="text"
+                    placeholder="587"
+                    value={smtpPortInput}
+                    onChange={(e) => setSmtpPortInput(e.target.value.replace(/\D/g, ''))}
+                    className="w-16 px-2.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono text-center focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Sender Gmail / SMTP Email
+                </label>
+                <input
+                  type="email"
+                  placeholder="yourname@gmail.com"
+                  value={smtpUserInput}
+                  onChange={(e) => setSmtpUserInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+              </div>
+
+              <div className="space-y-1 md:col-span-2">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Gmail App Password (16-char password, not normal login password)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    placeholder={emailSettings?.smtpConfigured ? '•••••••••••••••• (Configured — leave blank to keep)' : 'xxxx xxxx xxxx xxxx'}
+                    value={smtpPassInput}
+                    onChange={(e) => setSmtpPassInput(e.target.value)}
+                    className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSavingEmailSettings}
+                    onClick={async () => {
+                      setIsSavingEmailSettings(true);
+                      try {
+                        await api.updateEmailSettings({
+                          smtp_host: smtpHostInput.trim() || 'smtp.gmail.com',
+                          smtp_port: smtpPortInput.trim() || '587',
+                          smtp_user: smtpUserInput.trim(),
+                          smtp_pass: smtpPassInput.trim() || undefined,
+                          admin_email: adminEmailInput.trim(),
+                          admin_mobile: adminMobileInput.trim(),
+                        });
+                        const updated = await api.getEmailSettings();
+                        setEmailSettings(updated);
+                        setSmtpPassInput('');
+                        if (updated.adminEmail) setTestEmailInput(updated.adminEmail);
+                        setToastMessage('Email (SMTP) & Admin Alert settings saved successfully!');
+                      } catch (err: any) {
+                        setToastMessage(err.message || 'Failed to save Email settings');
+                      } finally {
+                        setIsSavingEmailSettings(false);
+                      }
+                    }}
+                    className="bg-indigo-700 hover:bg-indigo-800 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    {isSavingEmailSettings ? 'Saving...' : 'Save Email Settings'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-indigo-200 dark:border-gray-800 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                ✉️ Send Live Test Email:
+              </span>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="email"
+                  placeholder="recipient@gmail.com"
+                  value={testEmailInput}
+                  onChange={(e) => setTestEmailInput(e.target.value)}
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs w-56 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+                <button
+                  type="button"
+                  disabled={isSendingTestEmail || !testEmailInput.includes('@')}
+                  onClick={async () => {
+                    setIsSendingTestEmail(true);
+                    try {
+                      const res = await api.testEmailDispatch(testEmailInput);
+                      setToastMessage(res.message);
+                      api.getMessageLogs().then(setMessageLogs).catch(() => {});
+                    } catch (err: any) {
+                      setToastMessage(err.message || 'Failed to send test email');
+                    } finally {
+                      setIsSendingTestEmail(false);
+                    }
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                >
+                  {isSendingTestEmail ? 'Sending...' : 'Send Test Email'}
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Filter Bar */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-bold text-slate-500 dark:text-slate-400 mr-2">Filter Channel:</span>
             {[
               { id: 'ALL', label: 'All Messages', count: messageLogs.length },
               { id: 'SMS', label: 'SMS Only', count: messageLogs.filter(m => m.channel === 'SMS').length },
+              { id: 'EMAIL', label: 'Email Only', count: messageLogs.filter(m => m.channel === 'EMAIL').length },
               { id: 'WHATSAPP', label: 'WhatsApp Only', count: messageLogs.filter(m => m.channel === 'WHATSAPP').length },
             ].map(f => (
               <button
@@ -1801,11 +2001,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase flex items-center gap-1 ${
                           msg.channel === 'SMS' 
                             ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300 dark:border-blue-800'
+                            : msg.channel === 'EMAIL'
+                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800'
                             : msg.channel === 'WHATSAPP'
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
                             : 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
                         }`}>
-                          {msg.channel === 'SMS' ? <Phone className="w-3 h-3" /> : <MessageSquare className="w-3 h-3" />}
+                          {msg.channel === 'SMS' ? <Phone className="w-3 h-3" /> : msg.channel === 'EMAIL' ? <Mail className="w-3 h-3" /> : <MessageSquare className="w-3 h-3" />}
                           <span>{msg.channel}</span>
                         </span>
 
