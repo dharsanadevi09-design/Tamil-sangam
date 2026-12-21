@@ -2,16 +2,12 @@ import React, { useState } from 'react';
 import type { MemberApplication } from '../../types';
 import { 
   ShieldCheck, 
-  CreditCard, 
   X, 
   RefreshCw, 
-  Smartphone, 
-  Lock, 
   CheckCircle2, 
   ArrowRight, 
   AlertTriangle, 
-  QrCode, 
-  Building2, 
+  Clock,
   User
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -31,92 +27,60 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
   onBack,
   currentLang
 }) => {
-  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'CARD' | 'NETBANKING'>('UPI');
-  
-  // Payment Gateway States: PENDING -> PROCESSING -> SUCCESS or FAILED
+  // Submission States: PENDING -> PROCESSING -> SUCCESS or FAILED
   const [paymentStatus, setPaymentStatus] = useState<'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED'>('PENDING');
   const [generatedTxn, setGeneratedTxn] = useState('');
   const [createdMember, setCreatedMember] = useState<MemberApplication | null>(null);
   const [failureReason, setFailureReason] = useState('');
 
-  // Simulator toggle for testing both Success & Failure scenarios
-  const [simulateOutcome, setSimulateOutcome] = useState<'SUCCESS' | 'FAILURE'>('SUCCESS');
-
-  // Input states
-  const [upiId, setUpiId] = useState(`${applicationData.mobile || 'member'}@okhdfcbank`);
-  const [cardNumber, setCardNumber] = useState('4532 8910 2341 9012');
-  const [cardExpiry, setCardExpiry] = useState('08/28');
-  const [cardCvv, setCardCvv] = useState('892');
-  const [cardName, setCardName] = useState(applicationData.fullName || 'Member Name');
-  const [selectedBank, setSelectedBank] = useState('State Bank of India (SBI)');
-
   const amount = applicationData.paymentAmount || 100;
+  const isPrePaid = Boolean(applicationData.paymentTransactionId && Number(applicationData.paymentAmount || 0) > 0);
+  const isGatewayVerified = (createdMember?.paymentStatus || applicationData.paymentStatus) === 'VERIFIED';
 
-  // Handle Payment Submission
-  const handlePaySubmit = async (e: React.FormEvent) => {
+  // Confirm application submission (only allowed when Step 2 Payment Gate has valid verified/UTR payment)
+  const handleCompletePrePaidMembership = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPaymentStatus('PROCESSING');
-    setFailureReason('');
-
-    // Simulate realistic 1.8 second gateway transaction processing
-    await new Promise((resolve) => setTimeout(resolve, 1800));
-
-    // SCENARIO 1: PAYMENT FAILED
-    // "payment aagala na next process poga kudathu"
-    if (simulateOutcome === 'FAILURE') {
+    if (!isPrePaid) {
       setPaymentStatus('FAILED');
       setFailureReason(
         currentLang === 'ta'
-          ? 'வங்கி பரிவர்த்தனை தோல்வியடைந்தது அல்லது ரத்து செய்யப்பட்டது. கட்டணம் வெற்றி பெறாததால் அடுத்த படிக்கு செல்ல முடியாது.'
-          : 'Bank transaction was declined or cancelled. You cannot proceed to the next step without successful payment.'
+          ? 'கட்டணம் செலுத்தப்படாததால் உறுப்பினர் பதிவை முடிக்க முடியாது.'
+          : 'Cannot submit membership without completing payment first.'
       );
       return;
     }
-
-    // SCENARIO 2: PAYMENT SUCCESS
-    // "payment success ana mattum tha next process poganum"
+    setPaymentStatus('PROCESSING');
+    setFailureReason('');
     try {
-      const txn = `TXN-${paymentMethod}-${Date.now().toString().slice(-8)}`;
+      const txn = String(applicationData.paymentTransactionId);
       setGeneratedTxn(txn);
-
-      const paymentMethodName = 
-        paymentMethod === 'UPI' ? 'UPI / GPay' :
-        paymentMethod === 'CARD' ? 'Debit/Credit Card' : 'Net Banking';
-
-      // Save member to backend & SQLite database only on payment success
       const member = await onConfirmAndPay({
-        paymentMethod: paymentMethodName,
+        paymentMethod: applicationData.paymentMethod || 'UPI / GPay',
         transactionId: txn
       });
-
       if (member) {
         setCreatedMember(member);
       }
-
       setPaymentStatus('SUCCESS');
-
-      try {
-        confetti({
-          particleCount: 120,
-          spread: 90,
-          origin: { y: 0.6 }
-        });
-      } catch (err) {
-        // confetti fallback
+      if (member?.paymentStatus === 'VERIFIED' || applicationData.paymentStatus === 'VERIFIED') {
+        try {
+          confetti({ particleCount: 120, spread: 90, origin: { y: 0.6 } });
+        } catch {
+          // confetti fallback
+        }
       }
     } catch (err: any) {
-      console.error('Payment confirmation error:', err);
       setPaymentStatus('FAILED');
       setFailureReason(
-        err.message || 
-        (currentLang === 'ta' 
-          ? 'கட்டணம் செயலாக்கத்தில் பிழை ஏற்பட்டது. மீண்டும் முயற்சிக்கவும்.' 
-          : 'Payment processing error. Please try again.')
+        err?.message ||
+        (currentLang === 'ta'
+          ? 'உறுப்பினர் பதிவை சமர்ப்பிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.'
+          : 'Could not complete membership submission. Please try again.')
       );
     }
   };
 
-  // Reset to retry payment if failed
+  // Reset to retry if failed
   const handleRetryPayment = () => {
     setPaymentStatus('PENDING');
     setFailureReason('');
@@ -170,16 +134,26 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
           <div className="space-y-6 py-2 animate-fadeIn">
             {/* Top Success Badge */}
             <div className="text-center space-y-2">
-              <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center mx-auto shadow-inner border-2 border-emerald-400 dark:border-emerald-600 animate-bounce">
-                <CheckCircle2 className="w-10 h-10" />
+              <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto shadow-inner border-2 ${
+                isGatewayVerified
+                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border-emerald-400 dark:border-emerald-600'
+                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border-amber-400 dark:border-amber-600'
+              }`}>
+                {isGatewayVerified ? <CheckCircle2 className="w-10 h-10" /> : <Clock className="w-10 h-10" />}
               </div>
               <h4 className="text-2xl font-extrabold text-slate-900 dark:text-white font-heading">
-                {currentLang === 'ta' ? 'கட்டணம் வெற்றிகரமாக பெறப்பட்டது!' : 'Payment Sent & Received!'}
+                {isGatewayVerified
+                  ? (currentLang === 'ta' ? 'Payment Successful ✓ கட்டணம் பெறப்பட்டது!' : 'Payment Successful ✓ Application Submitted!')
+                  : (currentLang === 'ta' ? 'விண்ணப்பம் & UTR பதிவு செய்யப்பட்டது (வங்கி சரிபார்ப்பு நிலுவையில்)' : 'Application & UTR Recorded (Pending Bank Check)')}
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                {currentLang === 'ta'
-                  ? `₹${amount} கட்டணம் செலுத்தப்பட்டதற்கான குறுஞ்செய்தி (SMS / அறிவிப்பு) +91 ${applicationData.mobile} எண்ணிற்கு அனுப்பப்பட்டுள்ளது. ${applicationData.district} மாவட்ட நிர்வாகி ஒப்புதல் அளித்தபின் உறுப்பினர் சரிபார்ப்பு நிறைவடையும்.`
-                  : `Payment confirmation notification has been sent to +91 ${applicationData.mobile}. Your membership will be verified once ${applicationData.district} District Admin approves your application.`}
+                {isGatewayVerified
+                  ? (currentLang === 'ta'
+                      ? `₹${amount} கட்டணம் செலுத்தப்பட்டதற்கான குறுஞ்செய்தி (SMS / மின்னஞ்சல்) அனுப்பப்பட்டுள்ளது. ${applicationData.district} மாவட்ட நிர்வாகி ஒப்புதல் அளித்தபின் உறுப்பினர் சரிபார்ப்பு நிறைவடையும்.`
+                      : `Payment Successful confirmation has been sent to +91 ${applicationData.mobile}. Membership will be verified once ${applicationData.district} District Admin approves your application.`)
+                  : (currentLang === 'ta'
+                      ? `UTR எண் ${generatedTxn} பதிவு செய்யப்பட்டது. ${applicationData.district} மாவட்ட நிர்வாகி வங்கி வரவை உறுதிப்படுத்திய பின்னரே "Payment Successful" மின்னஞ்சல்/SMS மற்றும் உறுப்பினர் ஒப்புதல் வழங்கப்படும்.`
+                      : `UTR ${generatedTxn} is pending bank check by ${applicationData.district} District Admin. "Payment Successful" confirmation & approval will be issued only after real payment is verified.`)}
               </p>
             </div>
 
@@ -218,7 +192,7 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
                 </div>
                 <div>
                   <span className="text-white/60 block text-[10px] uppercase">{currentLang === 'ta' ? 'செலுத்தும் முறை' : 'PAYMENT METHOD'}</span>
-                  <span className="font-bold text-white">{paymentMethod === 'UPI' ? 'UPI / GPay' : paymentMethod === 'CARD' ? 'Card' : 'Net Banking'}</span>
+                  <span className="font-bold text-white">{applicationData.paymentMethod || 'UPI / GPay'}</span>
                 </div>
               </div>
 
@@ -244,7 +218,7 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
                   ...(applicationData as MemberApplication),
                   id: `APP-${Date.now().toString().slice(-4)}`,
                   paymentTransactionId: generatedTxn,
-                  paymentMethod: paymentMethod === 'UPI' ? 'UPI / GPay' : 'Card',
+                  paymentMethod: applicationData.paymentMethod || 'UPI / GPay',
                   paymentDate: new Date().toISOString().split('T')[0],
                   paymentAmount: amount,
                   status: 'PENDING',
@@ -377,238 +351,80 @@ export const ReviewAndPaymentModal: React.FC<ReviewAndPaymentModalProps> = ({
               </div>
             </div>
 
-            {/* 3. Payment Method Selection */}
-            <form onSubmit={handlePaySubmit} className="space-y-6">
-              <div>
-                <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-2 font-heading">
-                  {currentLang === 'ta' ? 'கட்டண முறை தேர்வு செய்க / Select Payment Method' : 'Select Payment Method'}
-                </label>
-                <div className="grid grid-cols-3 gap-2.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('UPI')}
-                    className={`p-3 rounded-2xl border font-bold flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                      paymentMethod === 'UPI' 
-                        ? 'bg-[#FDF2F2] dark:bg-red-950/50 border-2 border-[#8B1E26] dark:border-amber-400 text-[#8B1E26] dark:text-amber-300 ring-2 ring-[#8B1E26] dark:ring-amber-400 shadow-md' 
-                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300'
-                    }`}
-                  >
-                    <Smartphone className="w-5 h-5 text-[#8B1E26] dark:text-amber-400" />
-                    <span>UPI / GPay / QR</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('CARD')}
-                    className={`p-3 rounded-2xl border font-bold flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                      paymentMethod === 'CARD' 
-                        ? 'bg-[#FDF2F2] dark:bg-red-950/50 border-2 border-[#8B1E26] dark:border-amber-400 text-[#8B1E26] dark:text-amber-300 ring-2 ring-[#8B1E26] dark:ring-amber-400 shadow-md' 
-                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300'
-                    }`}
-                  >
-                    <CreditCard className="w-5 h-5 text-[#8B1E26] dark:text-amber-400" />
-                    <span>Debit / Credit Card</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('NETBANKING')}
-                    className={`p-3 rounded-2xl border font-bold flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                      paymentMethod === 'NETBANKING' 
-                        ? 'bg-[#FDF2F2] dark:bg-red-950/50 border-2 border-[#8B1E26] dark:border-amber-400 text-[#8B1E26] dark:text-amber-300 ring-2 ring-[#8B1E26] dark:ring-amber-400 shadow-md' 
-                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300'
-                    }`}
-                  >
-                    <Building2 className="w-5 h-5 text-[#8B1E26] dark:text-amber-400" />
-                    <span>Net Banking</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Dynamic Payment Details Area */}
-              {paymentMethod === 'UPI' && (
-                <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-                  {/* Dynamic UPI QR Code */}
-                  <div className="flex flex-col sm:flex-row items-center gap-4 bg-white dark:bg-slate-800/80 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-                    <div className="w-28 h-28 bg-white p-1.5 rounded-lg border-2 border-[#8B1E26] dark:border-amber-400 shrink-0 shadow-sm flex items-center justify-center">
-                      <img 
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=upi://pay?pa=tamilsangam@upi%26pn=TamilSangamTN%26am=${amount}%26cu=INR`} 
-                        alt="UPI QR Code" 
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-                    <div className="space-y-1 text-center sm:text-left">
-                      <span className="text-[10px] uppercase font-bold text-emerald-600 dark:text-emerald-400 flex items-center justify-center sm:justify-start gap-1">
-                        <QrCode className="w-3.5 h-3.5" /> Instant Scan & Pay
+            {/* 3. If already paid in Step 2, confirm & complete membership; otherwise strictly block */}
+            {isPrePaid ? (
+              <form onSubmit={handleCompletePrePaidMembership} className="space-y-5">
+                <div className={`border-2 rounded-2xl p-4 space-y-2 text-xs ${
+                  isGatewayVerified
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700'
+                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-700'
+                }`}>
+                  <div className="flex items-center justify-between">
+                    <span className={`font-extrabold flex items-center gap-1.5 text-sm ${
+                      isGatewayVerified ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'
+                    }`}>
+                      {isGatewayVerified ? <CheckCircle2 className="w-4 h-4" /> : <Clock className="w-4 h-4" />}
+                      <span>
+                        {isGatewayVerified
+                          ? (currentLang === 'ta' ? 'கட்டணம் Razorpay மூலம் சரிபார்க்கப்பட்டது ✓' : 'Real Payment Verified ✓')
+                          : (currentLang === 'ta' ? 'UTR பதிவு செய்யப்பட்டது — வங்கி சரிபார்ப்பு நிலுவையில்' : 'UTR Recorded — Pending Admin Bank Verification')}
                       </span>
-                      <p className="text-xs font-bold text-slate-800 dark:text-white">
-                        Scan with GPay, PhonePe, Paytm, BHIM, or any UPI App
-                      </p>
-                      <p className="text-[11px] text-slate-500 font-mono">
-                        UPI ID: <strong className="text-[#8B1E26] dark:text-amber-400">tamilsangam@upi</strong>
-                      </p>
-                    </div>
+                    </span>
+                    <span className={`text-white font-black px-2.5 py-0.5 rounded-full ${
+                      isGatewayVerified ? 'bg-emerald-600' : 'bg-amber-600'
+                    }`}>₹{amount}</span>
                   </div>
-
-                  {/* Or Enter UPI VPA */}
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                      Or Enter Virtual Payment Address (VPA) / UPI ID:
-                    </label>
-                    <input
-                      type="text"
-                      value={upiId}
-                      onChange={(e) => setUpiId(e.target.value)}
-                      placeholder="e.g. yourname@okhdfcbank"
-                      className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-white focus:ring-2 focus:ring-[#8B1E26] focus:outline-none"
-                      required
-                    />
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <p><strong>Transaction / UTR:</strong> <span className="font-mono">{applicationData.paymentTransactionId}</span></p>
+                    <p><strong>Method:</strong> {applicationData.paymentMethod || 'UPI / GPay'}</p>
                   </div>
                 </div>
-              )}
 
-              {paymentMethod === 'CARD' && (
-                <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Name on Card</label>
-                    <input
-                      type="text"
-                      value={cardName}
-                      onChange={(e) => setCardName(e.target.value)}
-                      className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-white focus:ring-2 focus:ring-[#8B1E26] focus:outline-none"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Card Number</label>
-                    <input
-                      type="text"
-                      value={cardNumber}
-                      onChange={(e) => setCardNumber(e.target.value)}
-                      className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold font-mono text-slate-800 dark:text-white focus:ring-2 focus:ring-[#8B1E26] focus:outline-none"
-                      required
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Expiry (MM/YY)</label>
-                      <input 
-                        type="text" 
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(e.target.value)}
-                        className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-800 dark:text-white font-mono focus:ring-2 focus:ring-[#8B1E26] focus:outline-none" 
-                        required
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">CVV</label>
-                      <input 
-                        type="password" 
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(e.target.value)}
-                        maxLength={3} 
-                        className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-800 dark:text-white font-mono focus:ring-2 focus:ring-[#8B1E26] focus:outline-none" 
-                        required
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {paymentMethod === 'NETBANKING' && (
-                <div className="bg-slate-50 dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-                  <label className="block font-bold text-slate-700 dark:text-slate-300">Select Bank</label>
-                  <select 
-                    value={selectedBank}
-                    onChange={(e) => setSelectedBank(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-white focus:ring-2 focus:ring-[#8B1E26] focus:outline-none"
+                <div className="flex items-center justify-between gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    className="text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                   >
-                    <option>State Bank of India (SBI)</option>
-                    <option>HDFC Bank</option>
-                    <option>ICICI Bank</option>
-                    <option>Indian Overseas Bank (IOB)</option>
-                    <option>Canara Bank</option>
-                    <option>Axis Bank</option>
-                    <option>Punjab National Bank</option>
-                  </select>
-                </div>
-              )}
+                    ← {currentLang === 'ta' ? 'விவரங்களை திருத்துக' : 'Edit Details'}
+                  </button>
 
-              {/* Testing / Simulator Mode Switcher */}
-              <div className="bg-amber-50/80 dark:bg-slate-900/90 border border-amber-300 dark:border-amber-800/60 p-3 rounded-xl text-xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-                    <span>⚡ Payment Gateway Simulator Mode:</span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSimulateOutcome('SUCCESS')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
-                        simulateOutcome === 'SUCCESS' 
-                          ? 'bg-emerald-600 text-white shadow' 
-                          : 'bg-white dark:bg-slate-800 text-slate-600 border'
-                      }`}
-                    >
-                      ✓ Success
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSimulateOutcome('FAILURE')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
-                        simulateOutcome === 'FAILURE' 
-                          ? 'bg-red-600 text-white shadow' 
-                          : 'bg-white dark:bg-slate-800 text-slate-600 border'
-                      }`}
-                    >
-                      ✗ Test Failure
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    disabled={paymentStatus === 'PROCESSING'}
+                    className="flex items-center gap-2 bg-[#8B1E26] hover:bg-[#72151C] text-white text-xs sm:text-sm font-extrabold px-7 py-3.5 rounded-xl shadow-xl transition-all uppercase tracking-wide cursor-pointer"
+                  >
+                    {paymentStatus === 'PROCESSING' ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>{currentLang === 'ta' ? 'உறுப்பினர் கணக்கு உருவாக்கப்படுகிறது...' : 'Submitting Membership...'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>{currentLang === 'ta' ? 'உறுப்பினர் விண்ணப்பத்தை சமர்ப்பிக்கவும்' : 'SUBMIT MEMBERSHIP APPLICATION'}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
-                <p className="text-[10px] text-amber-800 dark:text-amber-200/80">
-                  {simulateOutcome === 'SUCCESS'
-                    ? '✓ "Payment Success" - Verified and unlocks official Member Dashboard & ID Card.'
-                    : '✗ "Payment Failed" - Verifies requirement: payment aagala na next process poga kudathu! (Blocks access).'}
+              </form>
+            ) : (
+              <div className="bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 rounded-2xl p-5 text-center space-y-3 text-xs">
+                <AlertTriangle className="w-8 h-8 text-red-600 mx-auto" />
+                <p className="font-bold text-red-800 dark:text-red-300">
+                  {currentLang === 'ta'
+                    ? 'கட்டணம் செலுத்தப்படவில்லை. கட்டணம் செலுத்திய பிறகே விண்ணப்பத்தைச் சமர்ப்பிக்க முடியும்.'
+                    : 'Payment is not completed. Please complete payment first before submitting.'}
                 </p>
-              </div>
-
-              {/* Security Badge */}
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200 dark:border-slate-800">
-                <span className="flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
-                  <Lock className="w-3.5 h-3.5" /> 256-Bit SSL Encrypted Payment Gate
-                </span>
-                <span>Ref: TS-REG-2026</span>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex items-center justify-between gap-4">
                 <button
                   type="button"
                   onClick={onBack}
-                  className="text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  className="bg-[#8B1E26] text-white font-bold px-5 py-2.5 rounded-xl cursor-pointer"
                 >
-                  ← {currentLang === 'ta' ? 'விவரங்களை திருத்துக' : 'Edit Details'}
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={paymentStatus === 'PROCESSING'}
-                  className="flex items-center gap-2 bg-[#8B1E26] hover:bg-[#72151C] text-white text-xs sm:text-sm font-extrabold px-7 py-3.5 rounded-xl shadow-xl hover:shadow-[#8B1E26]/30 transition-all uppercase tracking-wide cursor-pointer hover:scale-[1.02]"
-                >
-                  {paymentStatus === 'PROCESSING' ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>{currentLang === 'ta' ? 'கட்டணம் செயலாக்கப்படுகிறது...' : 'Authorizing Payment...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-4 h-4" />
-                      <span>{currentLang === 'ta' ? `கட்டணம் செலுத்துக ₹${amount}` : `CONFIRM & PAY ₹${amount}`}</span>
-                    </>
-                  )}
+                  ← {currentLang === 'ta' ? 'பின்செல்க' : 'Go Back'}
                 </button>
               </div>
-            </form>
+            )}
           </div>
         )}
 

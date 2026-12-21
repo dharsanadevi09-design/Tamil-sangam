@@ -22,12 +22,17 @@ export const OtpModal: React.FC<OtpModalProps> = ({
 }) => {
   const [step, setStep] = useState<'MOBILE' | 'OTP' | 'ALREADY_REGISTERED'>('MOBILE');
   const [mobileNumber, setMobileNumber] = useState('');
+  const [emailInput, setEmailInput] = useState('');
   const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [timer, setTimer] = useState(45);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingMember, setExistingMember] = useState<MemberApplication | null>(null);
   const [isRealSmsActive, setIsRealSmsActive] = useState(true);
+  const [smsDelivered, setSmsDelivered] = useState(false);
+  const [smsError, setSmsError] = useState('');
+  const [emailSentTo, setEmailSentTo] = useState('');
+  const [emailDelivered, setEmailDelivered] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -36,12 +41,17 @@ export const OtpModal: React.FC<OtpModalProps> = ({
     if (isOpen) {
       setStep('MOBILE');
       setMobileNumber('');
+      setEmailInput('');
       setErrorMsg('');
       setIsSubmitting(false);
       setTimer(45);
       setOtpDigits(['', '', '', '', '', '']);
       setExistingMember(null);
       setIsRealSmsActive(true);
+      setSmsDelivered(false);
+      setSmsError('');
+      setEmailSentTo('');
+      setEmailDelivered(false);
       setTimeout(() => {
         if (inputRef.current) {
           inputRef.current.focus();
@@ -81,9 +91,13 @@ export const OtpModal: React.FC<OtpModalProps> = ({
 
     let foundMember: MemberApplication | null = null;
     try {
-      // Connect to Backend Express + SQLite Database
-      const res = await api.sendOtp(cleanNumber, 'REGISTRATION');
+      // Connect to Backend Express + Database
+      const res = await api.sendOtp(cleanNumber, 'REGISTRATION', emailInput.trim() || undefined);
       setIsRealSmsActive(res.isRealSmsActive !== false);
+      setSmsDelivered(Boolean(res.smsDelivered));
+      setSmsError(res.smsError || '');
+      setEmailSentTo(res.emailSentTo || '');
+      setEmailDelivered(Boolean(res.emailDelivered));
       if (res.isAlreadyRegistered && res.existingMember) {
         foundMember = res.existingMember;
         setExistingMember(res.existingMember);
@@ -196,7 +210,11 @@ export const OtpModal: React.FC<OtpModalProps> = ({
     setIsSubmitting(true);
     setErrorMsg('');
     try {
-      await api.sendOtp(cleanMobile, 'REGISTRATION');
+      const res = await api.sendOtp(cleanMobile, 'REGISTRATION', emailInput.trim() || undefined);
+      setSmsDelivered(Boolean(res.smsDelivered));
+      setSmsError(res.smsError || '');
+      setEmailSentTo(res.emailSentTo || '');
+      setEmailDelivered(Boolean(res.emailDelivered));
       setTimer(45);
       setOtpDigits(['', '', '', '', '', '']);
     } catch (err: any) {
@@ -239,9 +257,9 @@ export const OtpModal: React.FC<OtpModalProps> = ({
           </p>
         </div>
 
-        {/* Sent OTP Status Notice - Real SMS Dispatched to Mobile */}
+        {/* Sent OTP Status Notice - Real SMS / Free Email OTP Status */}
         {step === 'OTP' && (
-          isRealSmsActive ? (
+          smsDelivered || emailDelivered ? (
             <div className="mb-6 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/60 rounded-2xl p-4 text-xs shadow-sm animate-fadeIn">
               <div className="flex items-start gap-3">
                 <div className="p-2.5 bg-emerald-600 text-white rounded-xl shrink-0 mt-0.5 shadow-sm">
@@ -250,12 +268,20 @@ export const OtpModal: React.FC<OtpModalProps> = ({
                 <div className="space-y-1">
                   <p className="font-extrabold text-emerald-800 dark:text-emerald-300 text-sm flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>{currentLang === 'ta' ? 'OTP உங்கள் கைபேசிக்கு அனுப்பப்பட்டது' : 'OTP Dispatched to Your Mobile'}</span>
+                    <span>
+                      {smsDelivered
+                        ? (currentLang === 'ta' ? 'OTP உங்கள் கைபேசிக்கு அனுப்பப்பட்டது' : 'OTP Dispatched to Your Mobile')
+                        : (currentLang === 'ta' ? `இலவச OTP உங்கள் Email-க்கு அனுப்பப்பட்டது` : `Free OTP Sent to Your Email`)}
+                    </span>
                   </p>
                   <p className="text-slate-600 dark:text-gray-300 text-xs leading-relaxed">
-                    {currentLang === 'ta'
-                      ? `+91 ${mobileNumber} என்ற உங்கள் கைபேசி எண்ணிற்கு 6 இலக்க சரிபார்ப்புக் குறியீடு (OTP) SMS வழியாக அனுப்பப்பட்டுள்ளது. உங்கள் மொபைலில் வந்த SMS-ஐப் பார்த்து கீழே உள்ளிடவும்.`
-                      : `A 6-digit random verification code has been dispatched via SMS directly to +91 ${mobileNumber}. Please check your phone SMS and enter the code below.`}
+                    {smsDelivered
+                      ? (currentLang === 'ta'
+                          ? `+91 ${mobileNumber} என்ற உங்கள் கைபேசி எண்ணிற்கு 6 இலக்க OTP SMS வழியாக அனுப்பப்பட்டுள்ளது.`
+                          : `A 6-digit verification code was sent via SMS to +91 ${mobileNumber}.${emailDelivered && emailSentTo ? ` (Also sent to ${emailSentTo})` : ''}`)
+                      : (currentLang === 'ta'
+                          ? `${emailSentTo} என்ற உங்கள் மின்னஞ்சலுக்கு 6 இலக்க OTP அனுப்பப்பட்டுள்ளது. Inbox / Spam-ஐ பார்த்து கீழே உள்ளிடவும்.`
+                          : `Your 6-digit OTP was sent to ${emailSentTo}. Check your Inbox (or Spam) and enter it below.`)}
                   </p>
                 </div>
               </div>
@@ -268,23 +294,16 @@ export const OtpModal: React.FC<OtpModalProps> = ({
                 </div>
                 <div className="space-y-1.5">
                   <p className="font-extrabold text-amber-900 dark:text-amber-300 text-sm flex items-center gap-1.5">
-                    <span>⚠️ {currentLang === 'ta' ? 'நேரலை SMS கேட்வே Render-ல் செயல்படுத்தப்படவில்லை' : 'Cellular SMS Gateway Pending in Render'}</span>
+                    <span>⚠️ {currentLang === 'ta' ? 'SMS கேட்வே இன்னும் செயல்படுத்தப்படவில்லை' : isRealSmsActive ? 'SMS Gateway Pending Verification' : 'SMS Gateway Not Configured'}</span>
                   </p>
                   <p className="text-slate-700 dark:text-gray-300 text-[11px] leading-relaxed">
+                    {smsError
+                      ? `${smsError}. `
+                      : ''}
                     {currentLang === 'ta'
-                      ? `Render சர்வரில் FAST2SMS_API_KEY சேர்க்கப்படாததால் உங்கள் மொபைல் SIM கார்டிற்கு நேரடி செல்லுலார் SMS வரவில்லை. Render Dashboard -> Environment Variables-ல் FAST2SMS_API_KEY சேர்த்தால் நேரடி SMS வரும்.`
-                      : `Live cellular SMS requires FAST2SMS_API_KEY in Render Dashboard Environment Variables.`}
+                      ? 'இலவசமாக OTP பெற பின்னால் சென்று உங்கள் Email முகவரியையும் உள்ளிட்டு முயற்சிக்கவும்.'
+                      : 'Tip: Go back and enter your Email address to receive your 6-digit OTP instantly for free.'}
                   </p>
-                  <div className="pt-1 flex items-center gap-2">
-                    <a
-                      href={`https://wa.me/91${mobileNumber}?text=Tamil%20Sangam%20Registration%20OTP%20Support`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm"
-                    >
-                      <span>📲 WhatsApp உதவி (+91 {mobileNumber})</span>
-                    </a>
-                  </div>
                 </div>
               </div>
             </div>
@@ -343,6 +362,20 @@ export const OtpModal: React.FC<OtpModalProps> = ({
                   {cleanDigitsCount}/10
                 </span>
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="reg-email-otp-input" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                {currentLang === 'ta' ? 'மின்னஞ்சல் (இலவச OTP பெற — விருப்பத்திற்கு)' : 'Email Address (Free Instant OTP Backup — Optional)'}
+              </label>
+              <input
+                id="reg-email-otp-input"
+                type="email"
+                placeholder="you@gmail.com"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#8B1E26] focus:border-[#8B1E26] shadow-sm"
+              />
             </div>
 
             <button

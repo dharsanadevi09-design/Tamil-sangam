@@ -9,7 +9,8 @@ import type {
   GalleryItem, 
   Pasarai,
   SystemNotification,
-  ContactMessage
+  ContactMessage,
+  PaymentPageConfig
 } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
@@ -78,19 +79,23 @@ export const api = {
   checkMobile: (mobile: string) =>
     request<{ exists: boolean; member: MemberApplication | null }>(`/members/check-mobile/${encodeURIComponent(mobile)}`),
 
-  sendOtp: (mobile: string, purpose: 'LOGIN' | 'REGISTRATION' = 'LOGIN') =>
+  sendOtp: (mobile: string, purpose: 'LOGIN' | 'REGISTRATION' = 'LOGIN', email?: string) =>
     request<{
       success: boolean;
       message: string;
       mobile: string;
       expiresAt: number;
       isRealSmsActive?: boolean;
+      smsDelivered?: boolean;
+      smsError?: string;
+      emailSentTo?: string;
+      emailDelivered?: boolean;
       isAlreadyRegistered?: boolean;
       existingMember?: MemberApplication | null;
       notRegistered?: boolean;
     }>('/auth/send-otp', {
       method: 'POST',
-      body: JSON.stringify({ mobile, purpose })
+      body: JSON.stringify({ mobile, purpose, email })
     }),
 
   verifyOtp: (mobile: string, otp: string, purpose: 'LOGIN' | 'REGISTRATION' = 'LOGIN') =>
@@ -135,6 +140,12 @@ export const api = {
       body: JSON.stringify(data)
     }),
 
+  verifyMemberPayment: (id: string, adminContext?: { adminId?: string; adminRole?: string; adminDistrict?: string }) =>
+    request<{ success: boolean; message: string; member: MemberApplication }>(`/members/${encodeURIComponent(id)}/verify-payment`, {
+      method: 'PUT',
+      body: JSON.stringify(adminContext || {})
+    }),
+
   approveMember: (id: string, adminContext?: { adminId?: string; adminRole?: string; adminDistrict?: string }) =>
     request<{ success: boolean; message: string; member: MemberApplication }>(`/members/${encodeURIComponent(id)}/approve`, {
       method: 'PUT',
@@ -147,18 +158,94 @@ export const api = {
       body: JSON.stringify({ reason, ...(adminContext || {}) })
     }),
 
-  deleteMember: (id: string) =>
-    request<{ success: boolean; message: string }>(`/members/${encodeURIComponent(id)}`, {
-      method: 'DELETE'
-    }),
+  deleteMember: (id: string, adminContext?: { adminId?: string; adminRole?: string }) => {
+    const query = new URLSearchParams();
+    if (adminContext?.adminId) query.set('adminId', adminContext.adminId);
+    if (adminContext?.adminRole) query.set('adminRole', adminContext.adminRole);
+    const qs = query.toString();
+    return request<{ success: boolean; message: string }>(`/members/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`, {
+      method: 'DELETE',
+      body: JSON.stringify(adminContext || {})
+    });
+  },
 
   // Donations
   getDonations: () => request<DonationRecord[]>('/donations'),
 
-  createDonation: (data: Partial<DonationRecord>) =>
-    request<{ success: boolean; message: string; donation: DonationRecord }>('/donations', {
+  // Payments & Razorpay Gateway
+  getPaymentGatewayStatus: () =>
+    request<{ razorpayEnabled: boolean; razorpayKeyId: string }>('/payments/gateway-status'),
+
+  createRazorpayOrder: (data: { amount: number; receipt?: string; notes?: Record<string, string> }) =>
+    request<{ success: boolean; orderId: string; amountPaise: number; currency: string; keyId: string }>('/payments/razorpay/create-order', {
       method: 'POST',
       body: JSON.stringify(data)
+    }),
+
+  verifyRazorpayPayment: (data: {
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+    expectedAmount: number;
+  }) =>
+    request<{ success: boolean; verified: boolean; paymentStatus: string; transactionId: string }>('/payments/razorpay/verify', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
+
+  verifyMembershipPayment: (data: {
+    mobile: string;
+    categoryId: string;
+    pasaraiId?: string;
+    paymentMethod: string;
+    transactionId: string;
+    amount: number;
+    paymentConfirmed: boolean;
+    paymentProofUrl?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    razorpaySignature?: string;
+  }) =>
+    request<{
+      success: boolean;
+      verified: boolean;
+      paymentStatus: 'VERIFIED' | 'PENDING_VERIFICATION';
+      message: string;
+      payment: {
+        transactionId: string;
+        paymentMethod: string;
+        amount: number;
+        categoryId: string;
+        categoryName: string;
+        pasaraiId: string;
+        pasaraiName: string;
+        wingFee: number;
+        paymentDate: string;
+        paymentStatus: 'VERIFIED' | 'PENDING_VERIFICATION';
+        paymentProofUrl?: string;
+        razorpayOrderId?: string;
+        razorpayPaymentId?: string;
+        razorpaySignature?: string;
+      };
+    }>('/payments/verify-membership', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
+
+  createDonation: (data: Partial<DonationRecord> & {
+    paymentConfirmed?: boolean;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    razorpaySignature?: string;
+  }) =>
+    request<{ success: boolean; paymentStatus?: string; message: string; donation: DonationRecord }>('/donations', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
+
+  verifyDonationPayment: (id: string) =>
+    request<{ success: boolean; message: string; donation: DonationRecord }>(`/donations/${encodeURIComponent(id)}/verify-payment`, {
+      method: 'PUT'
     }),
 
   deleteDonation: (id: string) =>
@@ -179,6 +266,14 @@ export const api = {
     request<{ success: boolean; message: string }>(`/events/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     }),
+
+  getEventRegistrations: (params?: { mobile?: string; email?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.mobile) query.set('mobile', params.mobile);
+    if (params?.email) query.set('email', params.email);
+    const qs = query.toString();
+    return request<Array<{ id: string; eventId: string; eventTitle: string; memberMobile: string; memberEmail?: string }>>(`/events/registrations${qs ? `?${qs}` : ''}`);
+  },
 
   registerEvent: (
     eventId: string,
@@ -237,6 +332,12 @@ export const api = {
       body: JSON.stringify(data)
     }),
 
+  updateAdmin: (id: string, data: Partial<AdminAccount>) =>
+    request<AdminAccount>(`/admins/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    }),
+
   deleteAdmin: (id: string) =>
     request<{ success: boolean; message: string }>(`/admins/${encodeURIComponent(id)}`, {
       method: 'DELETE'
@@ -279,6 +380,18 @@ export const api = {
       method: 'DELETE'
     }),
 
+  updatePasaraiFee: (id: string, fee: number) =>
+    request<{ success: boolean; wing: Pasarai; message: string }>(`/pasarai/${encodeURIComponent(id)}/fee`, {
+      method: 'PUT',
+      body: JSON.stringify({ fee })
+    }),
+
+  updateAllPasaraiFees: (fees: Array<{ id: string; fee: number }>) =>
+    request<{ success: boolean; message: string }>('/pasarai/fees/bulk', {
+      method: 'PUT',
+      body: JSON.stringify({ fees })
+    }),
+
   // Notifications & Audit Message Logs
   getNotifications: (params?: { mobile?: string; email?: string; role?: string }) => {
     const query = new URLSearchParams();
@@ -294,6 +407,11 @@ export const api = {
       method: 'PUT'
     }),
 
+  deleteNotification: (id: string) =>
+    request<{ success: boolean; message: string }>(`/notifications/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    }),
+
   getMessageLogs: () =>
     request<Array<{
       id: string;
@@ -305,6 +423,11 @@ export const api = {
       status: string;
       createdAt: string;
     }>>('/messages/logs'),
+
+  deleteMessageLog: (id: string) =>
+    request<{ success: boolean; message: string }>(`/messages/logs/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    }),
 
   // SMS Gateway Settings
   getSmsSettings: () =>
@@ -334,7 +457,16 @@ export const api = {
     }),
 
   testSmsDispatch: (mobile: string) =>
-    request<{ success: boolean; message: string; mobile: string; isRealSmsActive?: boolean }>('/settings/test-sms', {
+    request<{
+      success: boolean;
+      message: string;
+      mobile: string;
+      isRealSmsActive?: boolean;
+      smsDelivered?: boolean;
+      smsError?: string;
+      emailSentTo?: string;
+      emailDelivered?: boolean;
+    }>('/settings/test-sms', {
       method: 'POST',
       body: JSON.stringify({ mobile })
     }),
@@ -342,6 +474,11 @@ export const api = {
   getEmailSettings: () =>
     request<{
       smtpConfigured: boolean;
+      smtpDirectConfigured?: boolean;
+      brevoConfigured?: boolean;
+      resendConfigured?: boolean;
+      webhookConfigured?: boolean;
+      activeEmailProvider?: string;
       smtpHost: string;
       smtpPort: string;
       smtpUser: string;
@@ -358,6 +495,9 @@ export const api = {
     smtp_from?: string;
     admin_email?: string;
     admin_mobile?: string;
+    brevo_api_key?: string;
+    resend_api_key?: string;
+    email_webhook_url?: string;
   }) =>
     request<{ success: boolean; message: string }>('/settings/email', {
       method: 'POST',
@@ -365,9 +505,18 @@ export const api = {
     }),
 
   testEmailDispatch: (email?: string) =>
-    request<{ success: boolean; message: string; recipient: string }>('/settings/test-email', {
+    request<{ success: boolean; message: string; recipient: string; provider?: string }>('/settings/test-email', {
       method: 'POST',
       body: JSON.stringify({ email })
+    }),
+
+  getPaymentSettings: () =>
+    request<PaymentPageConfig>('/settings/payment'),
+
+  updatePaymentSettings: (data: Partial<PaymentPageConfig> & { razorpayKeySecret?: string }) =>
+    request<{ success: boolean; config: PaymentPageConfig; message: string }>('/settings/payment', {
+      method: 'POST',
+      body: JSON.stringify(data)
     }),
 
   // Contact Messages & Inquiries

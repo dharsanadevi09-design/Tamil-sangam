@@ -75,6 +75,8 @@ const CAMEL_CASE_COLUMNS = new Set([
   'isRead',
   'recipientType',
   'expiresAt',
+  'paymentStatus',
+  'paymentProofUrl',
 ]);
 
 /**
@@ -267,6 +269,8 @@ export async function initDatabase() {
       paymentAmount REAL DEFAULT 0,
       paymentTransactionId TEXT,
       paymentDate TEXT,
+      paymentStatus TEXT DEFAULT 'VERIFIED',
+      paymentProofUrl TEXT DEFAULT '',
       status TEXT DEFAULT 'PENDING',
       joiningDate TEXT,
       validityDate TEXT,
@@ -292,6 +296,8 @@ export async function initDatabase() {
       purpose TEXT,
       paymentMethod TEXT,
       transactionId TEXT,
+      paymentStatus TEXT DEFAULT 'VERIFIED',
+      paymentProofUrl TEXT DEFAULT '',
       date TEXT,
       createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -361,6 +367,7 @@ export async function initDatabase() {
       password TEXT NOT NULL,
       role TEXT NOT NULL,
       district TEXT NOT NULL,
+      email TEXT DEFAULT '',
       createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -394,7 +401,8 @@ export async function initDatabase() {
       memberCount INTEGER DEFAULT 0,
       icon TEXT,
       category TEXT,
-      image TEXT
+      image TEXT,
+      fee REAL DEFAULT 100
     );
 
     CREATE TABLE IF NOT EXISTS notifications (
@@ -447,6 +455,42 @@ export async function initDatabase() {
       createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  try {
+    if (isPostgres) {
+      await db.exec("ALTER TABLE admins ADD COLUMN IF NOT EXISTS email TEXT DEFAULT ''");
+      await db.exec("ALTER TABLE members ADD COLUMN IF NOT EXISTS \"paymentStatus\" TEXT DEFAULT 'VERIFIED'");
+      await db.exec("ALTER TABLE members ADD COLUMN IF NOT EXISTS \"paymentProofUrl\" TEXT DEFAULT ''");
+      await db.exec("ALTER TABLE donations ADD COLUMN IF NOT EXISTS \"paymentStatus\" TEXT DEFAULT 'VERIFIED'");
+      await db.exec("ALTER TABLE donations ADD COLUMN IF NOT EXISTS \"paymentProofUrl\" TEXT DEFAULT ''");
+      await db.exec("ALTER TABLE pasarai ADD COLUMN IF NOT EXISTS fee REAL DEFAULT 100");
+    } else {
+      const cols = sqliteDb.prepare('PRAGMA table_info(admins)').all();
+      if (!cols.some(c => c.name === 'email')) {
+        sqliteDb.exec("ALTER TABLE admins ADD COLUMN email TEXT DEFAULT ''");
+      }
+      const mCols = sqliteDb.prepare('PRAGMA table_info(members)').all();
+      if (!mCols.some(c => c.name === 'paymentStatus')) {
+        sqliteDb.exec("ALTER TABLE members ADD COLUMN paymentStatus TEXT DEFAULT 'VERIFIED'");
+      }
+      if (!mCols.some(c => c.name === 'paymentProofUrl')) {
+        sqliteDb.exec("ALTER TABLE members ADD COLUMN paymentProofUrl TEXT DEFAULT ''");
+      }
+      const dCols = sqliteDb.prepare('PRAGMA table_info(donations)').all();
+      if (!dCols.some(c => c.name === 'paymentStatus')) {
+        sqliteDb.exec("ALTER TABLE donations ADD COLUMN paymentStatus TEXT DEFAULT 'VERIFIED'");
+      }
+      if (!dCols.some(c => c.name === 'paymentProofUrl')) {
+        sqliteDb.exec("ALTER TABLE donations ADD COLUMN paymentProofUrl TEXT DEFAULT ''");
+      }
+      const pCols = sqliteDb.prepare('PRAGMA table_info(pasarai)').all();
+      if (!pCols.some(c => c.name === 'fee')) {
+        sqliteDb.exec('ALTER TABLE pasarai ADD COLUMN fee REAL DEFAULT 100');
+      }
+    }
+  } catch (alterErr) {
+    console.warn('Note checking schema columns:', alterErr.message);
+  }
 
   await seedInitialData();
 }
@@ -1061,9 +1105,9 @@ async function seedInitialData() {
 
     for (const w of defaultWings) {
       await db.run(
-        `INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-        w.id, w.name, w.nameTamil, w.description, w.descriptionTamil, w.officeBearers, w.memberCount, w.icon, w.category, w.image
+        `INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image, fee)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        w.id, w.name, w.nameTamil, w.description, w.descriptionTamil, w.officeBearers, w.memberCount, w.icon, w.category, w.image, w.fee ?? 100
       );
     }
 

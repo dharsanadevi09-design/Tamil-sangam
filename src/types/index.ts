@@ -17,7 +17,23 @@ export interface AdminAccount {
   password: string;
   role: AdminRole;
   district: string; // 'ALL' for Super Admin or specific district name like 'Madurai'
+  email?: string;
   createdAt: string;
+}
+
+export interface PaymentPageConfig {
+  upiId: string;
+  upiMerchantName: string;
+  bankName: string;
+  bankAccountNumber: string;
+  bankIfsc: string;
+  paymentNote: string;
+  paymentNoteTamil: string;
+  enableUpi: boolean;
+  enableCard: boolean;
+  enableNetBanking: boolean;
+  razorpayKeyId?: string;
+  razorpaySecretConfigured?: boolean;
 }
 
 export interface MembershipCategory {
@@ -49,6 +65,7 @@ export interface Pasarai {
   category: string;
   categoryTamil?: string;
   image?: string;
+  fee?: number;
 }
 
 export interface MemberApplication {
@@ -98,6 +115,8 @@ export interface MemberApplication {
   paymentAmount: number;
   paymentTransactionId: string;
   paymentDate: string;
+  paymentStatus?: 'VERIFIED' | 'PENDING_VERIFICATION' | 'FAILED';
+  paymentProofUrl?: string;
 
   // Status & Membership Output
   status: MembershipStatus;
@@ -120,6 +139,8 @@ export interface DonationRecord {
   purpose: string;
   paymentMethod: string;
   transactionId: string;
+  paymentStatus?: 'VERIFIED' | 'PENDING_VERIFICATION' | 'FAILED';
+  paymentProofUrl?: string;
   date: string;
 }
 

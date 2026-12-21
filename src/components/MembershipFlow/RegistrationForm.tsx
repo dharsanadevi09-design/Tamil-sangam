@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
-import type { MemberApplication } from '../../types';
+import React, { useState, useEffect } from 'react';
+import type { MemberApplication, MembershipCategory } from '../../types';
+import type { VerifiedMembershipPayment } from './MembershipPaymentGate';
 import { TN_DISTRICTS, MEMBERSHIP_CATEGORIES, PASARAI_WINGS } from '../../data/mockData';
-import { getMemberById } from '../../services/storageService';
+import { getMemberById, getCategories, saveCategories } from '../../services/storageService';
+import { api } from '../../services/apiClient';
 import { User, Phone, MapPin, ShieldCheck, Upload, ArrowRight, FileText, Camera, AlertTriangle, Lock, Zap, CheckCircle2 } from 'lucide-react';
 
 interface RegistrationFormProps {
   verifiedMobile: string;
+  paidPayment?: VerifiedMembershipPayment | null;
   onFormCompleted: (formData: Partial<MemberApplication>) => void;
   onCancel: () => void;
   currentLang: 'en' | 'ta';
@@ -14,6 +17,7 @@ interface RegistrationFormProps {
 
 export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   verifiedMobile,
+  paidPayment,
   onFormCompleted,
   onCancel,
   currentLang,
@@ -44,11 +48,24 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     aadhaarNumber: '',
     aadhaarDocUrl: 'https://images.unsplash.com/photo-1568602471122-7832951cc4c5?auto=format&fit=crop&w=400&q=80',
     photoUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80',
-    categoryId: MEMBERSHIP_CATEGORIES[0].id,
-    categoryName: MEMBERSHIP_CATEGORIES[0].name,
-    pasaraiId: preselectedPasaraiId || PASARAI_WINGS[0].id,
-    pasaraiName: PASARAI_WINGS.find(p => p.id === (preselectedPasaraiId || PASARAI_WINGS[0].id))?.nameTamil || PASARAI_WINGS[0].nameTamil
+    categoryId: paidPayment?.categoryId || MEMBERSHIP_CATEGORIES[0].id,
+    categoryName: paidPayment?.categoryName || MEMBERSHIP_CATEGORIES[0].name,
+    pasaraiId: paidPayment?.pasaraiId || preselectedPasaraiId || PASARAI_WINGS[0].id,
+    pasaraiName: paidPayment?.pasaraiName || PASARAI_WINGS.find(p => p.id === (preselectedPasaraiId || PASARAI_WINGS[0].id))?.nameTamil || PASARAI_WINGS[0].nameTamil
   });
+
+  const [categories, setCategories] = useState<MembershipCategory[]>(() => getCategories());
+
+  useEffect(() => {
+    api.getCategories()
+      .then((res) => {
+        if (Array.isArray(res) && res.length > 0) {
+          setCategories(res);
+          saveCategories(res);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const [photoPreview, setPhotoPreview] = useState<string>(formData.photoUrl || '');
   const [aadhaarFileName, setAadhaarFileName] = useState<string>('aadhaar_card_doc.pdf');
@@ -60,7 +77,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   };
 
   const handleCategorySelect = (catId: string) => {
-    const selected = MEMBERSHIP_CATEGORIES.find(c => c.id === catId);
+    if (paidPayment) return;
+    const selected = categories.find(c => c.id === catId);
     if (selected) {
       setFormData(prev => ({
         ...prev,
@@ -169,8 +187,22 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       email: finalEmail,
       aadhaarNumber: finalAadhaar,
       mobileVerified: true,
-      paymentAmount: MEMBERSHIP_CATEGORIES.find(c => c.id === formData.categoryId)?.fee || 100
-    });
+      categoryId: paidPayment?.categoryId || formData.categoryId,
+      categoryName: paidPayment?.categoryName || formData.categoryName,
+      pasaraiId: paidPayment?.pasaraiId || formData.pasaraiId,
+      pasaraiName: paidPayment?.pasaraiName || formData.pasaraiName,
+      paymentAmount: paidPayment?.amount || categories.find(c => c.id === formData.categoryId)?.fee || 100,
+      paymentTransactionId: paidPayment?.transactionId,
+      paymentMethod: paidPayment?.paymentMethod,
+      paymentDate: paidPayment?.paymentDate,
+      paymentStatus: paidPayment?.paymentStatus,
+      paymentProofUrl: paidPayment?.paymentProofUrl,
+      ...(paidPayment?.razorpayOrderId ? {
+        razorpayOrderId: paidPayment.razorpayOrderId,
+        razorpayPaymentId: paidPayment.razorpayPaymentId,
+        razorpaySignature: paidPayment.razorpaySignature
+      } : {})
+    } as any);
   };
 
   return (
@@ -180,11 +212,23 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
         {/* Header Strip in Tamil Sangam Signature Rich Maroon */}
         <div className="bg-gradient-to-r from-[#8B1E26] via-[#72151C] to-[#600D13] text-white p-6 sm:p-8 border-b-2 border-amber-400/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="bg-amber-400 text-slate-950 text-xs font-black px-2.5 py-0.5 rounded uppercase inline-flex items-center gap-1 shadow-sm">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{currentLang === 'ta' ? 'மொபைல் சரிபார்க்கப்பட்டது' : 'OTP Verified'}</span>
               </span>
+              {paidPayment && (
+                <span className={`text-white text-xs font-black px-2.5 py-0.5 rounded uppercase inline-flex items-center gap-1 shadow-sm ${
+                  paidPayment.paymentStatus === 'VERIFIED' ? 'bg-emerald-500' : 'bg-amber-600'
+                }`}>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {paidPayment.paymentStatus === 'VERIFIED'
+                      ? (currentLang === 'ta' ? `கட்டணம் ₹${paidPayment.amount} பெறப்பட்டது ✓` : `Paid ₹${paidPayment.amount} (${paidPayment.transactionId})`)
+                      : (currentLang === 'ta' ? `UTR பதிவு: ₹${paidPayment.amount} (வங்கி சரிபார்ப்பு நிலுவையில்)` : `UTR ₹${paidPayment.amount} Pending Bank Check`)}
+                  </span>
+                </span>
+              )}
               <span className="text-xs text-amber-200 font-semibold font-mono tracking-wide">+91 {verifiedMobile}</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-extrabold text-white mt-1.5 font-heading">
@@ -664,13 +708,15 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {MEMBERSHIP_CATEGORIES.map((cat) => {
-                const isSelected = formData.categoryId === cat.id;
+              {categories.map((cat) => {
+                const isSelected = (paidPayment?.categoryId || formData.categoryId) === cat.id;
                 return (
                   <div
                     key={cat.id}
                     onClick={() => handleCategorySelect(cat.id)}
-                    className={`cursor-pointer p-4 rounded-xl border transition-all ${
+                    className={`p-4 rounded-xl border transition-all ${
+                      paidPayment ? (isSelected ? 'cursor-default' : 'opacity-45 cursor-not-allowed') : 'cursor-pointer'
+                    } ${
                       isSelected
                         ? 'bg-[#FDF2F2] dark:bg-red-950/40 border-2 border-[#8B1E26] dark:border-amber-400 ring-2 ring-[#8B1E26] dark:ring-amber-400 shadow-md'
                         : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-[#8B1E26]/50'
@@ -678,7 +724,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                   >
                     <div className="flex items-center justify-between mb-1">
                       <span className="font-extrabold text-sm text-slate-900 dark:text-white">{cat.nameTamil}</span>
-                      <span className="font-black text-[#8B1E26] dark:text-amber-400 text-sm">₹{cat.fee}</span>
+                      <span className="font-black text-[#8B1E26] dark:text-amber-400 text-sm">
+                        {isSelected && paidPayment ? `PAID ✓ ₹${paidPayment.amount}` : `₹${cat.fee}`}
+                      </span>
                     </div>
                     <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">{cat.name}</p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">{cat.description}</p>
@@ -697,13 +745,16 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 max-h-56 overflow-y-auto pr-2 border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50 dark:bg-slate-800/50">
               {PASARAI_WINGS.map((pas) => {
-                const isSelected = formData.pasaraiId === pas.id;
+                const isSelected = (paidPayment?.pasaraiId || formData.pasaraiId) === pas.id;
                 return (
                   <button
                     key={pas.id}
                     type="button"
-                    onClick={() => handlePasaraiSelect(pas.id)}
-                    className={`text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer ${
+                    disabled={Boolean(paidPayment)}
+                    onClick={() => !paidPayment && handlePasaraiSelect(pas.id)}
+                    className={`text-left p-2.5 rounded-lg border text-xs transition-all ${
+                      paidPayment ? (isSelected ? 'cursor-default' : 'opacity-45 cursor-not-allowed') : 'cursor-pointer'
+                    } ${
                       isSelected
                         ? 'bg-[#8B1E26] text-white font-bold border-[#8B1E26] shadow-md'
                         : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-[#8B1E26]'
@@ -730,7 +781,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               type="submit"
               className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[#8B1E26] hover:bg-[#72151C] text-white text-sm font-extrabold px-8 py-3.5 rounded-xl shadow-xl hover:shadow-[#8B1E26]/30 transition-all uppercase tracking-wide cursor-pointer"
             >
-              <span>REVIEW APPLICATION & PAY</span>
+              <span>
+                {paidPayment
+                  ? (currentLang === 'ta' ? 'மறுஆய்வு செய்து உறுப்பினர் சேர்க்கையை நிறைவு செய்க' : 'REVIEW & COMPLETE MEMBERSHIP')
+                  : (currentLang === 'ta' ? 'மறுஆய்வு & கட்டணம் செலுத்துக' : 'REVIEW APPLICATION & PAY')}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

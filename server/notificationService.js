@@ -37,17 +37,30 @@ export function resetEmailTransporter() {
 }
 
 async function resolveSmtpConfig() {
-  const smtpUser = process.env.SMTP_USER || (await getSetting('smtp_user')) || '';
-  const smtpPass = process.env.SMTP_PASS || (await getSetting('smtp_pass')) || '';
-  let smtpHost = process.env.SMTP_HOST || (await getSetting('smtp_host')) || '';
+  const smtpUser = (process.env.SMTP_USER || (await getSetting('smtp_user')) || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || (await getSetting('smtp_pass')) || '').trim();
+  let smtpHost = (process.env.SMTP_HOST || (await getSetting('smtp_host')) || '').trim();
   if (!smtpHost && smtpUser.toLowerCase().endsWith('@gmail.com')) {
     smtpHost = 'smtp.gmail.com';
   }
   const smtpPort = Number(process.env.SMTP_PORT || (await getSetting('smtp_port'))) || 587;
   const secureSetting = process.env.SMTP_SECURE || (await getSetting('smtp_secure'));
   const smtpSecure = secureSetting === 'true' || smtpPort === 465;
-  const smtpFrom = process.env.SMTP_FROM || (await getSetting('smtp_from')) || (smtpUser ? `"தமிழ் சங்கம் தமிழ்நாடு" <${smtpUser}>` : '"தமிழ் சங்கம் தமிழ்நாடு" <noreply@tamilsangamtn.org>');
-  return { smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass, smtpFrom };
+  const rawFrom = (process.env.SMTP_FROM || (await getSetting('smtp_from')) || '').trim();
+  const smtpFrom = rawFrom || (smtpUser ? `"தமிழ் சங்கம் தமிழ்நாடு" <${smtpUser}>` : '"தமிழ் சங்கம் தமிழ்நாடு" <noreply@tamilsangamtn.org>');
+  const brevoApiKey = (process.env.BREVO_API_KEY || (await getSetting('brevo_api_key')) || '').trim();
+  const resendApiKey = (process.env.RESEND_API_KEY || (await getSetting('resend_api_key')) || '').trim();
+  const emailWebhookUrl = (process.env.EMAIL_WEBHOOK_URL || (await getSetting('email_webhook_url')) || '').trim();
+  return { smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass, smtpFrom, brevoApiKey, resendApiKey, emailWebhookUrl };
+}
+
+function parseFromAddress(smtpFrom, fallbackEmail) {
+  const match = String(smtpFrom || '').match(/^(?:"?([^"<]+)"?\s*)?<([^>]+)>$/);
+  if (match) {
+    return { name: (match[1] || 'Tamil Sangam').trim(), email: match[2].trim() };
+  }
+  const email = String(smtpFrom || '').includes('@') ? String(smtpFrom).trim() : (fallbackEmail || 'noreply@tamilsangamtn.org');
+  return { name: 'தமிழ் சங்கம் தமிழ்நாடு', email };
 }
 
 async function getEmailTransporter() {
@@ -63,6 +76,9 @@ async function getEmailTransporter() {
         host: smtpHost,
         port: smtpPort,
         secure: smtpSecure,
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 10000,
         auth: {
           user: smtpUser,
           pass: smtpPass
@@ -74,6 +90,166 @@ async function getEmailTransporter() {
     }
   }
   return emailTransporter;
+}
+
+async function sendViaBrevo({ to, subject, text, html, cfg }) {
+  if (!cfg.brevoApiKey) return { attempted: false, sent: false };
+  const sender = parseFromAddress(cfg.smtpFrom, cfg.smtpUser);
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'accept': 'application/json',
+      'content-type': 'application/json',
+      'api-key': cfg.brevoApiKey
+    },
+    body: JSON.stringify({
+      sender,
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+      htmlContent: html || `<p>${text}</p>`
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || `Brevo API error (${res.status})`);
+  }
+  return { attempted: true, sent: true, provider: 'Brevo HTTPS API', messageId: data.messageId };
+}
+
+async function sendViaResend({ to, subject, text, html, cfg }) {
+  if (!cfg.resendApiKey) return { attempted: false, sent: false };
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${cfg.resendApiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      from: cfg.smtpFrom,
+      to: [to],
+      subject,
+      text,
+      html: html || undefined
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || `Resend API error (${res.status})`);
+  }
+  return { attempted: true, sent: true, provider: 'Resend HTTPS API', messageId: data.id };
+}
+
+async function sendViaWebhook({ to, subject, text, html, cfg }) {
+  if (!cfg.emailWebhookUrl) return { attempted: false, sent: false };
+  const res = await fetch(cfg.emailWebhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to, subject, text, html: html || text })
+  });
+  const rawBody = await res.text().catch(() => '');
+  if (!res.ok) {
+    throw new Error(rawBody || `Email Webhook failed (${res.status})`);
+  }
+  const trimmed = rawBody.trim();
+  if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
+    throw new Error("Email Webhook returned HTML/Login page. In Google Apps Script Deploy settings, set 'Who has access' to 'Anyone'.");
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && parsed.ok === false) {
+      throw new Error(parsed.error || 'Email Webhook reported failure');
+    }
+  } catch (parseErr) {
+    if (parseErr instanceof Error && parseErr.message.includes('Email Webhook')) {
+      throw parseErr;
+    }
+  }
+  return { attempted: true, sent: true, provider: 'Google Apps Script Webhook' };
+}
+
+export async function getActiveEmailStatus() {
+  const cfg = await resolveSmtpConfig();
+  const { adminEmail, adminMobile } = await getAdminNotificationContacts();
+  const smtpReady = !!(cfg.smtpHost && cfg.smtpUser && cfg.smtpPass);
+  const brevoConfigured = !!cfg.brevoApiKey;
+  const resendConfigured = !!cfg.resendApiKey;
+  const webhookConfigured = !!cfg.emailWebhookUrl;
+  const activeEmailProvider = brevoConfigured
+    ? 'Brevo HTTPS API (Render + Local Ready)'
+    : resendConfigured
+      ? 'Resend HTTPS API (Render + Local Ready)'
+      : webhookConfigured
+        ? 'Google Apps Script Webhook (Render + Local Ready)'
+        : smtpReady
+          ? `SMTP (${cfg.smtpHost}:${cfg.smtpPort} — Local/Paid Tier)`
+          : 'Not Configured';
+
+  return {
+    smtpConfigured: smtpReady || brevoConfigured || resendConfigured || webhookConfigured,
+    smtpDirectConfigured: smtpReady,
+    brevoConfigured,
+    resendConfigured,
+    webhookConfigured,
+    activeEmailProvider,
+    smtpHost: cfg.smtpHost,
+    smtpPort: String(cfg.smtpPort),
+    smtpUser: cfg.smtpUser,
+    smtpFrom: cfg.smtpFrom,
+    adminEmail,
+    adminMobile
+  };
+}
+
+async function deliverRealEmail({ to, subject, text, html }) {
+  if (!to || !to.includes('@')) {
+    return { sent: false, error: 'Invalid recipient email address' };
+  }
+  const cfg = await resolveSmtpConfig();
+  const errors = [];
+
+  for (const [label, fn] of [
+    ['Brevo', () => sendViaBrevo({ to, subject, text, html, cfg })],
+    ['Resend', () => sendViaResend({ to, subject, text, html, cfg })],
+    ['Webhook', () => sendViaWebhook({ to, subject, text, html, cfg })],
+  ]) {
+    try {
+      const r = await fn();
+      if (r.sent) {
+        console.log(`📧 [LIVE EMAIL SENT via ${r.provider}] To: ${to} | Subject: ${subject}`);
+        return { sent: true, provider: r.provider };
+      }
+    } catch (err) {
+      errors.push(`${label}: ${err.message}`);
+      console.warn(`⚠️ ${label} email failed to ${to}:`, err.message);
+    }
+  }
+
+  const transporter = await getEmailTransporter();
+  if (transporter) {
+    try {
+      await transporter.sendMail({
+        from: cfg.smtpFrom,
+        to,
+        subject,
+        text,
+        html: html || undefined
+      });
+      console.log(`📧 [LIVE EMAIL SENT via SMTP] To: ${to} | Subject: ${subject}`);
+      return { sent: true, provider: 'SMTP' };
+    } catch (mailErr) {
+      const hint = mailErr.code === 'ETIMEDOUT' || mailErr.code === 'ENETUNREACH'
+        ? `${mailErr.message} (Note: Render Free Tier blocks SMTP port 587/465 — set BREVO_API_KEY or EMAIL_WEBHOOK_URL for live emails on Render)`
+        : mailErr.message;
+      errors.push(`SMTP: ${hint}`);
+      console.warn(`⚠️ Live email delivery failed to ${to}:`, hint);
+    }
+  }
+
+  return {
+    sent: false,
+    error: errors[0] || 'No email transport configured (set BREVO_API_KEY, EMAIL_WEBHOOK_URL, or SMTP_* credentials)'
+  };
 }
 
 export async function getAdminNotificationContacts() {
@@ -91,32 +267,35 @@ export async function sendTestEmail(targetEmail) {
   }
 
   resetEmailTransporter();
-  const transporter = await getEmailTransporter();
-  if (!transporter) {
-    throw new Error('SMTP is not configured. Set SMTP Host, Email User, and App Password first.');
-  }
-
-  const { smtpFrom } = await resolveSmtpConfig();
-  const subject = '[தமிழ் சங்கம்] SMTP Test Email - Notification Gateway Active';
-  const text = 'Vanakkam! Your Tamil Sangam SMTP email notification setup is active and working properly.';
+  const subject = '[தமிழ் சங்கம்] Test Email - Live Notification Gateway Active';
+  const text = 'Vanakkam! Your Tamil Sangam email notification setup is active and delivering real emails.';
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 540px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
       <h2 style="color: #8B1E26; margin-top: 0;">தமிழ் சங்கம் தமிழ்நாடு</h2>
-      <p>வணக்கம்! உங்களின் <strong>Email (SMTP) Notification</strong> அமைப்பு வெற்றிகரமாக செயல்படுகிறது.</p>
-      <p style="font-size: 13px; color: #475569;">Contact form inquiries, membership payments, donations, and event registrations will now send real email alerts.</p>
+      <p>வணக்கம்! உங்களின் <strong>Email Notification</strong> அமைப்பு வெற்றிகரமாக செயல்படுகிறது.</p>
+      <p style="font-size: 13px; color: #475569;">Contact form inquiries, membership payments/approvals, donations, and event registrations will now send real email alerts to both User and Admin.</p>
     </div>
   `;
 
-  await transporter.sendMail({ from: smtpFrom, to: recipient, subject, text, html });
-  await db.run(
-    `INSERT INTO messages_log (id, recipient, recipientType, channel, subject, message, status)
-     VALUES (?, ?, 'ADMIN', 'EMAIL', ?, ?, 'SENT')`,
-    `MSG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    recipient,
-    subject,
-    text
-  );
-  return { recipient };
+  const result = await deliverRealEmail({ to: recipient, subject, text, html });
+  try {
+    await db.run(
+      `INSERT INTO messages_log (id, recipient, recipientType, channel, subject, message, status)
+       VALUES (?, ?, 'ADMIN', 'EMAIL', ?, ?, ?)`,
+      `MSG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      recipient,
+      subject,
+      text,
+      result.sent ? 'SENT' : 'FAILED'
+    );
+  } catch (logErr) {
+    console.warn('Failed to log test email in messages_log:', logErr.message);
+  }
+
+  if (!result.sent) {
+    throw new Error(result.error);
+  }
+  return { recipient, provider: result.provider };
 }
 
 // ----------------------------------------------------
@@ -124,13 +303,14 @@ export async function sendTestEmail(targetEmail) {
 // ----------------------------------------------------
 async function sendViaFast2Sms({ mobile, otp, message }) {
   const apiKey = process.env.FAST2SMS_API_KEY || await getSetting('fast2sms_api_key');
-  if (!apiKey) return false;
+  if (!apiKey) return { sent: false, error: 'FAST2SMS_API_KEY not set' };
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
-  if (cleanMobile.length !== 10) return false;
+  if (cleanMobile.length !== 10) return { sent: false, error: 'Invalid 10-digit mobile number' };
 
+  let lastError = 'Fast2SMS delivery failed';
   try {
-    // Attempt 1: Fast2SMS Quick OTP POST Route
+    // Attempt 1: Fast2SMS OTP POST Route
     const payload = otp
       ? { variables_values: String(otp), route: 'otp', numbers: cleanMobile }
       : { message: message, language: 'english', route: 'q', numbers: cleanMobile };
@@ -144,23 +324,40 @@ async function sendViaFast2Sms({ mobile, otp, message }) {
       body: JSON.stringify(payload)
     });
 
-    let data = await response.json();
+    let data = await response.json().catch(() => ({}));
     console.log(`📱 [Fast2SMS Live POST Dispatch] To: ${cleanMobile} | Status:`, data.message || data);
-    if (data.return === true) return true;
+    if (data.return === true) return { sent: true, provider: 'Fast2SMS' };
+    if (data.message) lastError = Array.isArray(data.message) ? data.message.join(', ') : String(data.message);
 
-    // Attempt 2: Fast2SMS Quick OTP GET Fallback
+    // Attempt 2: Fast2SMS OTP GET Fallback
     if (otp) {
       const getUrl = `https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(apiKey)}&route=otp&variables_values=${encodeURIComponent(otp)}&numbers=${cleanMobile}`;
       response = await fetch(getUrl, { method: 'GET' });
-      data = await response.json();
+      data = await response.json().catch(() => ({}));
       console.log(`📱 [Fast2SMS Live GET Dispatch] To: ${cleanMobile} | Status:`, data.message || data);
-      return data.return === true;
+      if (data.return === true) return { sent: true, provider: 'Fast2SMS (GET)' };
+      if (data.message) lastError = Array.isArray(data.message) ? data.message.join(', ') : String(data.message);
+
+      // Attempt 3: Fast2SMS Quick SMS (route=q) with ASCII English OTP message
+      const quickMsg = `Your Tamil Sangam verification OTP is ${otp}. Valid for 10 mins.`;
+      response = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+        method: 'POST',
+        headers: {
+          'authorization': apiKey,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ message: quickMsg, language: 'english', route: 'q', numbers: cleanMobile })
+      });
+      data = await response.json().catch(() => ({}));
+      console.log(`📱 [Fast2SMS Quick Fallback] To: ${cleanMobile} | Status:`, data.message || data);
+      if (data.return === true) return { sent: true, provider: 'Fast2SMS (Quick SMS)' };
+      if (data.message) lastError = Array.isArray(data.message) ? data.message.join(', ') : String(data.message);
     }
 
-    return false;
+    return { sent: false, error: lastError };
   } catch (err) {
     console.warn(`⚠️ Fast2SMS delivery error to ${cleanMobile}:`, err.message);
-    return false;
+    return { sent: false, error: err.message };
   }
 }
 
@@ -169,31 +366,34 @@ async function sendViaFast2Sms({ mobile, otp, message }) {
 // ----------------------------------------------------
 async function sendVia2Factor({ mobile, otp }) {
   const apiKey = process.env.TWOFACTOR_API_KEY || await getSetting('twofactor_api_key');
-  if (!apiKey || !otp) return false;
+  if (!apiKey || !otp) return { sent: false, error: 'TWOFACTOR_API_KEY not set' };
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
-  if (cleanMobile.length !== 10) return false;
+  if (cleanMobile.length !== 10) return { sent: false, error: 'Invalid 10-digit mobile number' };
 
   try {
     // Attempt 1: Default universal transactional route (no template pre-approval needed)
     let url = `https://2factor.in/API/V1/${apiKey}/SMS/${cleanMobile}/${otp}`;
     let response = await fetch(url, { method: 'GET' });
-    let data = await response.json();
+    let data = await response.json().catch(() => ({}));
 
     if (data.Status === 'Success') {
       console.log(`📱 [2Factor Live Universal Dispatch] To: ${cleanMobile} | Session:`, data.Details);
-      return true;
+      return { sent: true, provider: '2Factor.in' };
     }
 
     // Attempt 2: Route with TamilSangam sender tag
     url = `https://2factor.in/API/V1/${apiKey}/SMS/${cleanMobile}/${otp}/TamilSangam`;
     response = await fetch(url, { method: 'GET' });
-    data = await response.json();
+    data = await response.json().catch(() => ({}));
     console.log(`📱 [2Factor Custom Dispatch] To: ${cleanMobile} | Status:`, data.Status || data);
-    return data.Status === 'Success';
+    if (data.Status === 'Success') {
+      return { sent: true, provider: '2Factor.in' };
+    }
+    return { sent: false, error: data.Details || data.Status || '2Factor delivery failed' };
   } catch (err) {
     console.warn(`⚠️ 2Factor delivery error to ${cleanMobile}:`, err.message);
-    return false;
+    return { sent: false, error: err.message };
   }
 }
 
@@ -205,7 +405,7 @@ async function sendViaTwilio({ mobile, message }) {
   const authToken = process.env.TWILIO_AUTH_TOKEN || await getSetting('twilio_auth_token');
   const fromPhone = process.env.TWILIO_PHONE_NUMBER || await getSetting('twilio_phone_number');
 
-  if (!accountSid || !authToken || !fromPhone) return false;
+  if (!accountSid || !authToken || !fromPhone) return { sent: false, error: 'Twilio not configured' };
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
   const toPhone = cleanMobile.length === 10 ? `+91${cleanMobile}` : `+${cleanMobile}`;
@@ -226,12 +426,15 @@ async function sendViaTwilio({ mobile, message }) {
       body: params.toString()
     });
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     console.log(`📱 [Twilio Live Dispatch] To: ${toPhone} | Status:`, data.sid || data.message);
-    return !data.error_code;
+    if (!data.error_code && data.sid) {
+      return { sent: true, provider: 'Twilio' };
+    }
+    return { sent: false, error: data.message || 'Twilio delivery failed' };
   } catch (err) {
     console.warn(`⚠️ Twilio delivery error to ${toPhone}:`, err.message);
-    return false;
+    return { sent: false, error: err.message };
   }
 }
 
@@ -252,56 +455,78 @@ export async function dispatchMessage({ recipient, recipientType = 'USER', chann
   }
 
   // A. REAL SMS DISPATCH (Fast2SMS, 2Factor, or Twilio)
+  let delivered = channel !== 'SMS' && channel !== 'EMAIL';
+  let deliveryError = '';
+
   if (channel === 'SMS') {
     const cleanMobile = recipient.replace(/\D/g, '').slice(-10);
     const otpMatch = message.match(/\b\d{6}\b/)?.[0] || '';
+    const errors = [];
 
-    let delivered = false;
     if (cleanMobile.length === 10) {
-      delivered = await sendViaFast2Sms({ mobile: cleanMobile, otp: otpMatch, message });
-      if (!delivered && otpMatch) {
-        delivered = await sendVia2Factor({ mobile: cleanMobile, otp: otpMatch });
+      const f2s = await sendViaFast2Sms({ mobile: cleanMobile, otp: otpMatch, message });
+      if (f2s.sent) {
+        delivered = true;
+      } else {
+        if (f2s.error && f2s.error !== 'FAST2SMS_API_KEY not set') errors.push(f2s.error);
+
+        if (otpMatch) {
+          const tf = await sendVia2Factor({ mobile: cleanMobile, otp: otpMatch });
+          if (tf.sent) {
+            delivered = true;
+          } else if (tf.error && tf.error !== 'TWOFACTOR_API_KEY not set') {
+            errors.push(tf.error);
+          }
+        }
+
+        if (!delivered) {
+          const tw = await sendViaTwilio({ mobile: cleanMobile, message });
+          if (tw.sent) {
+            delivered = true;
+          } else if (tw.error && tw.error !== 'Twilio not configured') {
+            errors.push(tw.error);
+          }
+        }
       }
-      if (!delivered) {
-        delivered = await sendViaTwilio({ mobile: cleanMobile, message });
-      }
+    } else {
+      errors.push('No 10-digit recipient mobile');
     }
 
+    deliveryError = errors[0] || '';
+
     if (!delivered) {
+      if (cleanMobile.length === 10) {
+        try {
+          await db.run(`UPDATE messages_log SET status = 'FAILED' WHERE id = ?`, id);
+        } catch {}
+      }
       console.log(`\n======================================================`);
-      console.log(`📱 [DISPATCHED SMS TO USER MOBILE] Recipient: +91 ${cleanMobile}`);
+      console.log(`📱 [SMS NOT DELIVERED TO SIM] Recipient: +91 ${cleanMobile}`);
+      if (deliveryError) console.log(`⚠️ Gateway Response: ${deliveryError}`);
       console.log(`Message: ${message}`);
       if (otpMatch) console.log(`👉 Random OTP Code: ${otpMatch}`);
-      console.log(`💡 NOTE: To deliver live cellular SMS to phone SIM card, set FAST2SMS_API_KEY or TWOFACTOR_API_KEY in .env or Admin Settings.`);
       console.log(`======================================================\n`);
     }
   }
 
-  // B. REAL EMAIL DISPATCH (Nodemailer)
-  const transporter = channel === 'EMAIL' ? await getEmailTransporter() : null;
-  if (channel === 'EMAIL' && transporter && recipient && recipient.includes('@')) {
-    try {
-      const { smtpFrom } = await resolveSmtpConfig();
-      await transporter.sendMail({
-        from: smtpFrom,
-        to: recipient,
-        subject: subject,
-        text: message,
-        html: html || undefined
-      });
-      console.log(`📧 [LIVE EMAIL SENT] To: ${recipient} | Subject: ${subject}`);
-    } catch (mailErr) {
-      console.warn(`⚠️ Live email delivery failed to ${recipient}:`, mailErr.message);
+  // B. REAL EMAIL DISPATCH (HTTPS API / Nodemailer SMTP)
+  if (channel === 'EMAIL' && recipient && recipient.includes('@')) {
+    const emailRes = await deliverRealEmail({ to: recipient, subject, text: message, html });
+    delivered = emailRes.sent;
+    deliveryError = emailRes.error || '';
+    if (!delivered) {
+      try {
+        await db.run(`UPDATE messages_log SET status = 'FAILED' WHERE id = ?`, id);
+      } catch {}
     }
-  } else if (channel === 'EMAIL') {
-    console.log(`📧 [LOGGED EMAIL - Configure SMTP to deliver] To: ${recipient} | Subject: ${subject}`);
   }
 
-  return { id, recipient, channel, status: 'SENT', message };
+  const finalStatus = delivered ? 'SENT' : 'FAILED';
+  return { id, recipient, channel, status: finalStatus, delivered, deliveryError, message };
 }
 
-// Unified Admin Alert Dispatcher (In-App + SMS + Email if configured)
-export async function notifyAdmin({ title, message, type = 'SYSTEM', recipientMobile = null, subject, emailHtml }) {
+// Unified Admin Alert Dispatcher (Routes district member events to District Admin only if districtOnly=true)
+export async function notifyAdmin({ title, message, type = 'SYSTEM', recipientMobile = null, subject, emailHtml, district = '', districtOnly = false }) {
   await createNotification({
     title,
     message,
@@ -319,9 +544,25 @@ export async function notifyAdmin({ title, message, type = 'SYSTEM', recipientMo
     message
   });
 
-  if (adminEmail) {
+  // Look up district admin email(s) if a district is specified
+  let targetEmails = [];
+  if (district) {
+    try {
+      const distAdmins = await db.all(
+        `SELECT email FROM admins WHERE role = 'DISTRICT_ADMIN' AND LOWER(district) = LOWER(?) AND email IS NOT NULL AND TRIM(email) <> ''`,
+        district.trim()
+      );
+      targetEmails = distAdmins.map(a => String(a.email).trim()).filter(e => e.includes('@'));
+    } catch {}
+  }
+
+  if (targetEmails.length === 0 && !districtOnly && adminEmail) {
+    targetEmails = [adminEmail];
+  }
+
+  for (const recipientEmail of [...new Set(targetEmails)]) {
     await dispatchMessage({
-      recipient: adminEmail,
+      recipient: recipientEmail,
       recipientType: 'ADMIN',
       channel: 'EMAIL',
       subject: `[Tamil Sangam Admin] ${subject || title}`,
@@ -356,7 +597,7 @@ export async function createNotification({ title, message, type = 'SYSTEM', reci
 }
 
 // Generate & save strictly RANDOM OTP
-export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
+export async function generateAndSaveOtp(mobile, purpose = 'LOGIN', emailOverride = '') {
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
   if (!cleanMobile || cleanMobile.length !== 10) {
     throw new Error('Valid 10-digit mobile number required');
@@ -379,7 +620,7 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
   // Send SMS to User's Mobile Number
   const otpMessage = `[தமிழ் சங்கம்] உங்கள் சரிபார்ப்புக் குறியீடு (OTP): ${otp}. இது 10 நிமிடங்கள் செல்லுபடியாகும். தயவுசெய்து இதை யாருடனும் பகிர வேண்டாம். / Tamil Sangam OTP is ${otp}. Valid for 10 mins.`;
   
-  await dispatchMessage({
+  const smsResult = await dispatchMessage({
     recipient: cleanMobile,
     recipientType: 'USER',
     channel: 'SMS',
@@ -387,21 +628,26 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
     message: otpMessage
   });
 
-  // Check if member has registered email to ALSO dispatch OTP to email (instant mobile notification via Gmail)
+  // Dispatch free Email OTP if member has email OR emailOverride was supplied
+  let emailSentTo = '';
+  let emailDelivered = false;
   try {
     const member = await db.get('SELECT email, fullName FROM members WHERE mobile = ? OR mobile LIKE ? LIMIT 1', cleanMobile, `%${cleanMobile}`);
-    if (member && member.email) {
-      await dispatchMessage({
-        recipient: member.email,
+    const targetEmail = (String(emailOverride || '').trim() || member?.email || '').trim();
+    const displayName = member?.fullName || 'Tamil Sangam User';
+    if (targetEmail && targetEmail.includes('@')) {
+      emailSentTo = targetEmail;
+      const emailRes = await dispatchMessage({
+        recipient: targetEmail,
         recipientType: 'USER',
         channel: 'EMAIL',
-        subject: `[தமிழ் சங்கம்] உங்களின் உள்நுழைவு OTP எண்: ${otp}`,
-        message: `வணக்கம் ${member.fullName}, தமிழ் சங்கத்தில் உள்நுழைவதற்கான உங்கள் 6 இலக்க OTP எண்: ${otp}. இது 10 நிமிடங்கள் செல்லுபடியாகும்.`,
+        subject: `[தமிழ் சங்கம்] உங்களின் OTP எண்: ${otp}`,
+        message: `வணக்கம் ${displayName}, தமிழ் சங்கம் சரிபார்ப்புக்கான உங்கள் 6 இலக்க OTP எண்: ${otp}. இது 10 நிமிடங்கள் செல்லுபடியாகும்.`,
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 500px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff;">
             <h2 style="color: #8B1E26; margin: 0 0 10px;">தமிழ் சங்கம் தமிழ்நாடு</h2>
-            <p>வணக்கம் <strong>${member.fullName}</strong>,</p>
-            <p>உங்கள் கணக்கில் உள்நுழைவதற்கான 6 இலக்க சரிபார்ப்புக் குறியீடு (OTP):</p>
+            <p>வணக்கம் <strong>${displayName}</strong>,</p>
+            <p>உங்கள் கைபேசி (+91 ${cleanMobile}) சரிபார்ப்பிற்கான 6 இலக்க குறியீடு (OTP):</p>
             <div style="background: #fef3c7; border: 2px dashed #f59e0b; padding: 15px; border-radius: 8px; text-align: center; margin: 15px 0;">
               <span style="font-family: monospace; font-size: 28px; font-weight: bold; letter-spacing: 4px; color: #8B1E26;">${otp}</span>
             </div>
@@ -409,6 +655,7 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
           </div>
         `
       });
+      emailDelivered = Boolean(emailRes.delivered);
     }
   } catch (emailOtpErr) {
     console.warn('Email OTP dispatch error:', emailOtpErr.message);
@@ -420,7 +667,16 @@ export async function generateAndSaveOtp(mobile, purpose = 'LOGIN') {
     process.env.TWILIO_ACCOUNT_SID || await getSetting('twilio_account_sid')
   );
 
-  return { otp, cleanMobile, expiresAt, isRealSmsGatewayActive };
+  return {
+    otp,
+    cleanMobile,
+    expiresAt,
+    isRealSmsGatewayActive,
+    smsDelivered: Boolean(smsResult.delivered),
+    smsError: smsResult.deliveryError || '',
+    emailSentTo,
+    emailDelivered
+  };
 }
 
 // Strictly verify OTP entered by user (NO bypass, NO 123456 fallback)
@@ -459,19 +715,19 @@ export async function notifyMembershipPayment({ member, amount, paymentMethod, t
   const txn = transactionId || member.paymentTransactionId || `TXN-${Date.now().toString().slice(-6)}`;
   
   // 1. Send SMS to User
-  const userMsg = `[தமிழ் சங்கம்] வணக்கம் ${member.fullName}! உறுப்பினர் சேர்க்கைக் கட்டணம் ₹${amount} (${paymentMethod}) வெற்றிகரமாக பெறப்பட்டது. விண்ணப்ப எண்: ${member.id}. தங்களின் விண்ணப்பம் தற்போது நிர்வாகியின் பரிசீலனைக்கு (Admin Approval) அனுப்பப்பட்டுள்ளது. நிர்வாகி ஒப்புதல் அளித்தவுடன் உங்களின் அதிகாரப்பூர்வ உறுப்பினர் அட்டை எண் (ID Card Number) மின்னஞ்சல் வழியாக அனுப்பப்படும்.`;
+  const userMsg = `[தமிழ் சங்கம்] Payment Successful ✓ வணக்கம் ${member.fullName}! உறுப்பினர் சேர்க்கைக் கட்டணம் ₹${amount} (${paymentMethod}, Txn: ${txn}) வெற்றிகரமாக பெறப்பட்டது. விண்ணப்ப எண்: ${member.id}. தங்களின் விண்ணப்பம் ${member.district} மாவட்ட நிர்வாகியின் பரிசீலனைக்கு அனுப்பப்பட்டுள்ளது.`;
   
   await dispatchMessage({
     recipient: member.mobile,
     recipientType: 'USER',
     channel: 'SMS',
-    subject: `Tamil Sangam Payment Received - Ref: ${member.id}`,
+    subject: `Payment Successful ✓ Tamil Sangam Membership - Ref: ${member.id}`,
     message: userMsg
   });
 
   // 2. Send EMAIL to User (Payment Success)
   if (member.email) {
-    const emailSubject = `[தமிழ் சங்கம்] உறுப்பினர் கட்டணம் ₹${amount} பெறப்பட்டது - விண்ணப்ப எண்: ${member.id}`;
+    const emailSubject = `[தமிழ் சங்கம்] Payment Successful ✓ உறுப்பினர் கட்டணம் ₹${amount} பெறப்பட்டது - ${member.id}`;
     const emailHtml = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #ffffff;">
         <div style="background-color: #8B1E26; color: #ffffff; padding: 24px; text-align: center;">
@@ -537,6 +793,8 @@ export async function notifyMembershipPayment({ member, amount, paymentMethod, t
     message: `Received ₹${amount} from ${member.fullName} (${member.district}, ${member.mobile}). Application #${member.id} waiting for ${member.district} District Admin approval.`,
     type: 'MEMBERSHIP',
     recipientMobile: member.mobile,
+    district: member.district,
+    districtOnly: true,
     subject: `New Membership Payment (${member.district}) - ${member.id}`,
     emailHtml: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -647,6 +905,16 @@ export async function notifyMembershipApproval({ member }) {
     recipientEmail: member.email,
     targetRole: 'USER'
   });
+
+  await notifyAdmin({
+    title: `Member Approved: ${member.membershipNumber}`,
+    message: `${member.fullName} (${member.district}, Mobile: ${member.mobile}, Email: ${member.email || 'N/A'}) was approved and assigned ID ${member.membershipNumber}.`,
+    type: 'MEMBERSHIP',
+    recipientMobile: member.mobile,
+    district: member.district,
+    districtOnly: true,
+    subject: `Member Approved - ${member.membershipNumber} (${member.district})`
+  });
 }
 
 // TRIGGER: Membership Application Rejected by Admin
@@ -679,42 +947,80 @@ export async function notifyMembershipRejection({ member, reason }) {
     recipientMobile: member.mobile,
     targetRole: 'USER'
   });
+
+  await notifyAdmin({
+    title: `Member Application Rejected: ${member.fullName}`,
+    message: `${member.fullName} (${member.district}, Mobile: ${member.mobile}) was rejected. Reason: ${reason || 'Incomplete Documents'}.`,
+    type: 'MEMBERSHIP',
+    recipientMobile: member.mobile,
+    district: member.district,
+    districtOnly: true,
+    subject: `Member Rejected - ${member.id} (${member.district})`
+  });
 }
 
-// TRIGGER: Donation Paid
+// TRIGGER: Donation Paid (ONLY called after verified payment completion)
 export async function notifyDonation({ donation }) {
-  const donorMsg = `[தமிழ் சங்கம்] மிக்க நன்றி ${donation.donorName}! தமிழ் சங்கத்தின் பணிகளுக்காக தாங்கள் வழங்கிய ₹${donation.amount} நன்கொடை வெற்றிகரமாக பெறப்பட்டது. ரசீது எண்: ${donation.receiptNumber}. சங்கத்தின் பண்பாட்டுப் பணிகளில் தங்களின் பங்களிப்பு போற்றத்தக்கது.`;
+  const donorMsg = `[தமிழ் சங்கம்] Payment Successful ✓ மிக்க நன்றி ${donation.donorName}! தமிழ் சங்கத்திற்கு தாங்கள் வழங்கிய ₹${donation.amount} நன்கொடை கட்டணம் (${donation.paymentMethod}, Txn: ${donation.transactionId}) வெற்றிகரமாக பெறப்பட்டது. ரசீது எண்: ${donation.receiptNumber}.`;
   
-  await dispatchMessage({
-    recipient: donation.mobile,
-    recipientType: 'USER',
-    channel: 'SMS',
-    subject: 'Tamil Sangam Donation Receipt & Acknowledgement',
-    message: donorMsg
-  });
+  if (donation.mobile) {
+    await dispatchMessage({
+      recipient: donation.mobile,
+      recipientType: 'USER',
+      channel: 'SMS',
+      subject: `Payment Successful ✓ Tamil Sangam Donation - ${donation.receiptNumber}`,
+      message: donorMsg
+    });
+  }
 
   if (donation.email) {
     await dispatchMessage({
       recipient: donation.email,
       recipientType: 'USER',
       channel: 'EMAIL',
-      subject: `[தமிழ் சங்கம்] நன்கொடை ரசீது - ₹${donation.amount} (ரசீது எண்: ${donation.receiptNumber})`,
+      subject: `[தமிழ் சங்கம்] Payment Successful ✓ நன்கொடை ரசீது - ₹${donation.amount} (${donation.receiptNumber})`,
       message: donorMsg,
       html: `
-        <div style="font-family: Arial; padding: 20px; border: 1px solid #e2e8f0; border-radius: 10px;">
-          <h2 style="color: #8B1E26;">தமிழ் சங்கம் தமிழ்நாடு</h2>
-          <p>நன்கொடை ரசீது எண்: <strong>${donation.receiptNumber}</strong></p>
-          <p>தொகை: <strong>₹${donation.amount}</strong></p>
-          <p>நோக்கம்: ${donation.purpose}</p>
-          <p>மிக்க நன்றி!</p>
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #ffffff;">
+          <div style="background-color: #15803d; color: #ffffff; padding: 24px; text-align: center;">
+            <h2 style="margin: 0; font-size: 22px; font-weight: 800;">தமிழ் சங்கம் தமிழ்நாடு</h2>
+            <p style="margin: 6px 0 0; font-size: 14px; color: #fde047; font-weight: bold;">Payment Successful ✓ நன்கொடை கட்டணம் வெற்றிகரமாக பெறப்பட்டது</p>
+          </div>
+          <div style="padding: 24px; color: #1e293b; line-height: 1.6;">
+            <p>அன்புடையீர் <strong>${donation.donorName}</strong>,</p>
+            <p>தமிழ் சங்கத்திற்கான தங்களின் நன்கொடைத் தொகை <strong>₹${donation.amount}</strong> வெற்றிகரமாக பெறப்பட்டது (Payment Successful).</p>
+            <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+              <tr style="border-bottom: 1px solid #f1f5f9;">
+                <td style="padding: 8px 0; color: #64748b;">ரசீது எண் (Receipt No):</td>
+                <td style="padding: 8px 0; font-weight: bold; font-family: monospace; color: #8B1E26;">${donation.receiptNumber}</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #f1f5f9;">
+                <td style="padding: 8px 0; color: #64748b;">செலுத்திய தொகை (Amount Paid):</td>
+                <td style="padding: 8px 0; font-weight: bold; color: #15803d;">₹${donation.amount}</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #f1f5f9;">
+                <td style="padding: 8px 0; color: #64748b;">பரிவர்த்தனை எண் (Transaction ID):</td>
+                <td style="padding: 8px 0; font-family: monospace;">${donation.transactionId}</td>
+              </tr>
+              <tr style="border-bottom: 1px solid #f1f5f9;">
+                <td style="padding: 8px 0; color: #64748b;">செலுத்தும் முறை (Payment Method):</td>
+                <td style="padding: 8px 0;">${donation.paymentMethod}</td>
+              </tr>
+              <tr>
+                <td style="padding: 8px 0; color: #64748b;">நோக்கம் (Purpose):</td>
+                <td style="padding: 8px 0;">${donation.purpose}</td>
+              </tr>
+            </table>
+            <p style="font-size: 13px; color: #64748b;">மிக்க நன்றி!<br><strong>தமிழ் சங்கம் தமிழ்நாடு</strong></p>
+          </div>
         </div>
       `
     });
   }
 
   await createNotification({
-    title: 'Donation Received & Receipt Generated',
-    message: `Thank you ${donation.donorName} for donating ₹${donation.amount}. Receipt #${donation.receiptNumber} generated.`,
+    title: 'Donation Payment Successful ✓',
+    message: `Payment Successful! Thank you ${donation.donorName} for donating ₹${donation.amount} (Txn: ${donation.transactionId}). Receipt #${donation.receiptNumber} generated.`,
     type: 'DONATION',
     recipientMobile: donation.mobile,
     recipientEmail: donation.email,
@@ -722,15 +1028,15 @@ export async function notifyDonation({ donation }) {
   });
 
   await notifyAdmin({
-    title: `New Donation Received: ₹${donation.amount}`,
-    message: `Donor: ${donation.donorName} (${donation.mobile || 'No mobile'}, ${donation.email || 'No email'}). Purpose: ${donation.purpose}. Receipt #${donation.receiptNumber}.`,
+    title: `New Paid Donation: ₹${donation.amount}`,
+    message: `Donor: ${donation.donorName} (${donation.mobile || 'No mobile'}, ${donation.email || 'No email'}). Txn: ${donation.transactionId}. Purpose: ${donation.purpose}. Receipt #${donation.receiptNumber}.`,
     type: 'DONATION',
     recipientMobile: donation.mobile || null,
-    subject: `New Donation ₹${donation.amount} - ${donation.receiptNumber}`
+    subject: `Payment Successful - Donation ₹${donation.amount} (${donation.receiptNumber})`
   });
 }
 
-// TRIGGER: Member Login Notification
+// TRIGGER: Member Login Notification (Sends full member details to that member's District Admin ONLY — never Super Admin)
 export async function notifyMemberLogin({ member }) {
   const loginTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const userMsg = `[தமிழ் சங்கம்] வணக்கம் ${member.fullName}! உங்கள் கணக்கில் ${loginTime} மணிக்கு வெற்றிகரமாக உள்நுழைவு (Login) செய்யப்பட்டது. / Hello ${member.fullName}, you logged into Tamil Sangam Member Portal at ${loginTime}.`;
@@ -762,6 +1068,179 @@ export async function notifyMemberLogin({ member }) {
     recipientEmail: member.email || null,
     targetRole: 'USER'
   });
+
+  // Notify ONLY that member's District Admin with full login details (never Super Admin email)
+  if (member.district) {
+    try {
+      const distAdmins = await db.all(
+        `SELECT name, email, district FROM admins WHERE role = 'DISTRICT_ADMIN' AND LOWER(district) = LOWER(?) AND email IS NOT NULL AND TRIM(email) <> ''`,
+        String(member.district).trim()
+      );
+      const addressParts = [member.doorNo, member.street, member.village, member.taluk, member.district, member.state, member.pincode].filter(Boolean).join(', ');
+      const detailText =
+        `District Member Login Alert (${member.district} District)\n` +
+        `Name: ${member.fullName}${member.nameTamil ? ` (${member.nameTamil})` : ''}\n` +
+        `Member ID: ${member.membershipNumber || member.id}\n` +
+        `Status: ${member.status}\n` +
+        `Mobile: +91 ${member.mobile} | WhatsApp: ${member.whatsapp || member.mobile}\n` +
+        `Email: ${member.email || 'N/A'}\n` +
+        `Category: ${member.categoryName || 'N/A'} | Pasarai: ${member.pasaraiName || 'N/A'}\n` +
+        `District / Address: ${addressParts || member.district}\n` +
+        `Login Time: ${loginTime}`;
+
+      const detailHtml = `
+        <div style="font-family: Arial, sans-serif; max-width: 620px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+          <div style="background: #8B1E26; color: #fff; padding: 16px 20px;">
+            <h2 style="margin: 0; font-size: 18px;">${member.district} District — Member Login Notification</h2>
+            <p style="margin: 4px 0 0; font-size: 12px; color: #fde047;">Login Time: ${loginTime}</p>
+          </div>
+          <div style="padding: 18px 20px; font-size: 13px; color: #1e293b;">
+            <table style="width: 100%; border-collapse: collapse;">
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Full Name:</strong></td><td style="padding: 6px 0;">${member.fullName} ${member.nameTamil ? `(${member.nameTamil})` : ''}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Member / App ID:</strong></td><td style="padding: 6px 0; font-family: monospace;">${member.membershipNumber || member.id}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Status:</strong></td><td style="padding: 6px 0;">${member.status}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Mobile / WhatsApp:</strong></td><td style="padding: 6px 0;">+91 ${member.mobile} / ${member.whatsapp || member.mobile}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Email:</strong></td><td style="padding: 6px 0;">${member.email || 'N/A'}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>District:</strong></td><td style="padding: 6px 0;">${member.district}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Category:</strong></td><td style="padding: 6px 0;">${member.categoryName || 'N/A'}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Pasarai Wing:</strong></td><td style="padding: 6px 0;">${member.pasaraiName || 'N/A'}</td></tr>
+              <tr><td style="padding: 6px 0; color: #64748b;"><strong>Address:</strong></td><td style="padding: 6px 0;">${addressParts || member.district}</td></tr>
+            </table>
+          </div>
+        </div>
+      `;
+
+      for (const admin of distAdmins) {
+        const toEmail = String(admin.email || '').trim();
+        if (toEmail && toEmail.includes('@')) {
+          await dispatchMessage({
+            recipient: toEmail,
+            recipientType: 'ADMIN',
+            channel: 'EMAIL',
+            subject: `[${member.district} District Admin] Member Login: ${member.fullName} (${member.membershipNumber || member.id})`,
+            message: detailText,
+            html: detailHtml
+          });
+        }
+      }
+    } catch (distErr) {
+      console.warn('District Admin login notification error:', distErr.message);
+    }
+  }
+}
+
+// TRIGGER: Admin Publishes New Event -> Email All Registered Users & Add Global Notification
+export async function notifyUsersAboutNewEvent({ event }) {
+  try {
+    await createNotification({
+      title: `New Event: ${event.title}`,
+      message: `${event.titleTamil || event.title} on ${event.date} at ${event.venue || event.district}. Register on the Events page!`,
+      type: 'EVENT',
+      targetRole: 'ALL'
+    });
+
+    const rows = await db.all(
+      `SELECT DISTINCT email, fullName FROM members WHERE email IS NOT NULL AND TRIM(email) <> ''`
+    );
+    const seen = new Set();
+    const recipients = rows.filter(r => {
+      const e = String(r.email || '').trim().toLowerCase();
+      if (!e || !e.includes('@') || e.endsWith('@tamilsangamtn.org') || e.endsWith('@example.com') || seen.has(e)) {
+        return false;
+      }
+      seen.add(e);
+      return true;
+    });
+
+    const subject = `[தமிழ் சங்கம்] புதிய நிகழ்வு அறிவிப்பு: ${event.title}`;
+    const text = `வணக்கம்! தமிழ் சங்கத்தில் புதிய நிகழ்வு அறிவிக்கப்பட்டுள்ளது: ${event.title} (${event.titleTamil || ''}) | நாள்: ${event.date} ${event.time || ''} | இடம்: ${event.venue}, ${event.district}.`;
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #8B1E26; color: #fff; padding: 18px 22px;">
+          <h2 style="margin: 0;">தமிழ் சங்கம் தமிழ்நாடு — புதிய நிகழ்வு</h2>
+        </div>
+        <div style="padding: 20px; color: #1e293b;">
+          <h3 style="margin-top: 0; color: #8B1E26;">${event.titleTamil || event.title}</h3>
+          <p style="font-weight: bold;">${event.title}</p>
+          <p><strong>நாள் & நேரம்:</strong> ${event.date} ${event.time || ''}<br>
+             <strong>இடம்:</strong> ${event.venue}, ${event.district}</p>
+          <p>${event.description || ''}</p>
+        </div>
+      </div>
+    `;
+
+    await Promise.allSettled(
+      recipients.map(r =>
+        dispatchMessage({
+          recipient: String(r.email).trim(),
+          recipientType: 'USER',
+          channel: 'EMAIL',
+          subject,
+          message: text,
+          html
+        })
+      )
+    );
+  } catch (err) {
+    console.warn('Error emailing users about new event:', err.message);
+  }
+}
+
+// TRIGGER: Admin Publishes New News -> Email All Registered Users & Add Global Notification
+export async function notifyUsersAboutNewNews({ news }) {
+  try {
+    await createNotification({
+      title: `New Announcement: ${news.title}`,
+      message: `${news.titleTamil || news.title} — ${news.summary || ''}`,
+      type: 'SYSTEM',
+      targetRole: 'ALL'
+    });
+
+    const rows = await db.all(
+      `SELECT DISTINCT email, fullName FROM members WHERE email IS NOT NULL AND TRIM(email) <> ''`
+    );
+    const seen = new Set();
+    const recipients = rows.filter(r => {
+      const e = String(r.email || '').trim().toLowerCase();
+      if (!e || !e.includes('@') || e.endsWith('@tamilsangamtn.org') || e.endsWith('@example.com') || seen.has(e)) {
+        return false;
+      }
+      seen.add(e);
+      return true;
+    });
+
+    const subject = `[தமிழ் சங்கம்] புதிய செய்தி: ${news.title}`;
+    const text = `வணக்கம்! தமிழ் சங்கம் செய்தி: ${news.title} (${news.titleTamil || ''}) — ${news.summary || news.content || ''}`;
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #8B1E26; color: #fff; padding: 18px 22px;">
+          <h2 style="margin: 0;">தமிழ் சங்கம் தமிழ்நாடு — செய்திகள் & அறிவிப்புகள்</h2>
+        </div>
+        <div style="padding: 20px; color: #1e293b;">
+          <span style="background: #fef3c7; color: #92400e; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: bold;">${news.category || 'News'}</span>
+          <h3 style="color: #8B1E26; margin: 12px 0 4px;">${news.titleTamil || news.title}</h3>
+          <p style="font-weight: bold; margin-top: 0;">${news.title}</p>
+          <p style="color: #475569;">${news.summary || ''}</p>
+          <p>${news.content || ''}</p>
+        </div>
+      </div>
+    `;
+
+    await Promise.allSettled(
+      recipients.map(r =>
+        dispatchMessage({
+          recipient: String(r.email).trim(),
+          recipientType: 'USER',
+          channel: 'EMAIL',
+          subject,
+          message: text,
+          html
+        })
+      )
+    );
+  } catch (err) {
+    console.warn('Error emailing users about new news:', err.message);
+  }
 }
 
 // TRIGGER: Event Registration Confirmed
@@ -914,5 +1393,13 @@ export async function notifyContactResolved({ inquiry }) {
     recipientMobile: inquiry.mobile || null,
     recipientEmail: inquiry.email || null,
     targetRole: 'USER'
+  });
+
+  await notifyAdmin({
+    title: `Inquiry Resolved: #${refId}`,
+    message: `Support inquiry #${refId} from ${userName} (${inquiry.mobile || 'No mobile'}${inquiry.email ? `, ${inquiry.email}` : ''}) has been marked as RESOLVED.`,
+    type: 'SYSTEM',
+    recipientMobile: inquiry.mobile || null,
+    subject: `Inquiry Resolved - #${refId}`
   });
 }

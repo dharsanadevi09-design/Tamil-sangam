@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import type { MemberApplication, AdminRole, EventItem, NewsItem, CertificateItem, AdminAccount, GalleryItem, Pasarai, ContactMessage } from '../../types';
+import type { MemberApplication, AdminRole, EventItem, NewsItem, CertificateItem, AdminAccount, GalleryItem, Pasarai, ContactMessage, MembershipCategory, PaymentPageConfig } from '../../types';
 import { 
   getMembers, saveMembers, approveMemberApplication, rejectMemberApplication, deleteMember,
   getDonations, saveDonations, deleteDonation,
@@ -8,14 +8,15 @@ import {
   getCertificates, saveCertificates, addCertificate, deleteCertificate,
   getAdminAccounts, saveAdminAccounts, addAdminAccount, deleteAdminAccount,
   getGallery, saveGallery, addGalleryItem, deleteGalleryItem,
-  getPasaraiWings, savePasaraiWings, addPasaraiWing, deletePasaraiWing
+  getPasaraiWings, savePasaraiWings, addPasaraiWing, deletePasaraiWing,
+  getCategories, saveCategories
 } from '../../services/storageService';
 import { api } from '../../services/apiClient';
 import { TN_DISTRICTS, PASARAI_WINGS } from '../../data/mockData';
 import { 
   Shield, Users, Heart, CheckCircle2, XCircle, Search, Download, Plus, Trash2, 
   Calendar, Newspaper, Award, UserPlus, Lock, Eye, MapPin, Crown, Landmark, X,
-  Image as ImageIcon, Layers, Upload, MessageSquare, Send, Phone, Clock, Database, Mail, Smartphone
+  Image as ImageIcon, Layers, Upload, MessageSquare, Send, Phone, Clock, Database, Mail, Smartphone, CreditCard, Edit3
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -29,7 +30,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onCloseAdmin,
   currentAdmin
 }) => {
-  const [activeAdminTab, setActiveAdminTab] = useState<'MEMBERS' | 'PENDING' | 'EVENTS' | 'NEWS' | 'GALLERY' | 'WINGS' | 'CERTIFICATES' | 'DONATIONS' | 'REPORTS' | 'MESSAGES' | 'CONTACT' | 'ADMINS'>('MEMBERS');
+  const [activeAdminTab, setActiveAdminTab] = useState<'MEMBERS' | 'PENDING' | 'EVENTS' | 'NEWS' | 'GALLERY' | 'WINGS' | 'CERTIFICATES' | 'DONATIONS' | 'PAYMENT' | 'REPORTS' | 'MESSAGES' | 'CONTACT' | 'ADMINS'>('MEMBERS');
   const [membersList, setMembersList] = useState<MemberApplication[]>(getMembers());
   const [eventsList, setEventsList] = useState<EventItem[]>(getEvents());
   const [newsList, setNewsList] = useState<NewsItem[]>(getNews());
@@ -56,9 +57,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isSendingTestSms, setIsSendingTestSms] = useState(false);
   const [isSavingSmsSettings, setIsSavingSmsSettings] = useState(false);
 
-  // Email (SMTP) & Admin Alert States
+  // Email (SMTP / HTTPS API) & Admin Alert States
   const [emailSettings, setEmailSettings] = useState<{
     smtpConfigured: boolean;
+    brevoConfigured?: boolean;
+    resendConfigured?: boolean;
+    webhookConfigured?: boolean;
+    activeEmailProvider?: string;
     smtpHost: string;
     smtpPort: string;
     smtpUser: string;
@@ -70,11 +75,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [smtpPortInput, setSmtpPortInput] = useState('587');
   const [smtpUserInput, setSmtpUserInput] = useState('');
   const [smtpPassInput, setSmtpPassInput] = useState('');
+  const [brevoKeyInput, setBrevoKeyInput] = useState('');
+  const [webhookUrlInput, setWebhookUrlInput] = useState('');
   const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminMobileInput, setAdminMobileInput] = useState('');
   const [testEmailInput, setTestEmailInput] = useState('');
   const [isSavingEmailSettings, setIsSavingEmailSettings] = useState(false);
   const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [processingMemberId, setProcessingMemberId] = useState<string | null>(null);
 
   const [inspectMember, setInspectMember] = useState<MemberApplication | null>(null);
   const [zoomedAadhaarUrl, setZoomedAadhaarUrl] = useState<string | null>(null);
@@ -106,9 +114,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     name: '',
     username: '',
     password: '',
+    email: '',
     role: 'DISTRICT_ADMIN' as AdminRole,
     district: TN_DISTRICTS[0].name
   });
+
+  // Payment Page Settings States
+  const [categoriesList, setCategoriesList] = useState<MembershipCategory[]>(() => getCategories());
+  const [feeEdits, setFeeEdits] = useState<Record<string, string>>({});
+  const [wingFeeEdits, setWingFeeEdits] = useState<Record<string, string>>({});
+  const [isSavingWingFees, setIsSavingWingFees] = useState(false);
+  const [razorpaySecretInput, setRazorpaySecretInput] = useState('');
+  const [paymentConfig, setPaymentConfig] = useState<PaymentPageConfig>({
+    upiId: 'tamilsangam@upi',
+    upiMerchantName: 'TamilSangamTN',
+    bankName: 'State Bank of India (SBI)',
+    bankAccountNumber: '402918273645',
+    bankIfsc: 'SBIN0001234',
+    paymentNote: 'Scan with GPay, PhonePe, Paytm, BHIM, or any UPI App',
+    paymentNoteTamil: 'GPay, PhonePe, Paytm, BHIM அல்லது எந்த UPI செயலி மூலமும் QR ஸ்கேன் செய்து செலுத்தலாம்',
+    enableUpi: true,
+    enableCard: true,
+    enableNetBanking: true
+  });
+  const [isSavingPaymentConfig, setIsSavingPaymentConfig] = useState(false);
 
   // Form Modal States for Events, News, Certificates
   const [isAddEventOpen, setIsAddEventOpen] = useState(false);
@@ -197,6 +226,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (wings) { setWingsList(wings); savePasaraiWings(wings); }
       if (logs) setMessageLogs(logs);
       if (contacts) setContactMessagesList(contacts);
+      api.getCategories().then((cats) => {
+        if (Array.isArray(cats) && cats.length > 0) {
+          setCategoriesList(cats);
+          saveCategories(cats);
+        }
+      }).catch(() => {});
+      api.getPaymentSettings().then((cfg) => {
+        if (cfg) setPaymentConfig(cfg);
+      }).catch(() => {});
       api.getSmsSettings().then(setSmsGatewaySettings).catch(() => {});
       api.getEmailSettings().then((res) => {
         setEmailSettings(res);
@@ -230,12 +268,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     isDistrictAdmin && adminDistrict.toLowerCase() === String(member.district || '').toLowerCase();
 
   const handleApprove = async (appId: string) => {
+    if (processingMemberId) return;
     const targetMember = membersList.find(m => m.id === appId);
     if (!isDistrictAdmin || (targetMember && !canApproveMember(targetMember))) {
       setToastMessage(`⛔ Super Admin cannot approve members. Only ${targetMember?.district || 'the member\'s'} District Admin can approve.`);
       return;
     }
 
+    setProcessingMemberId(appId);
     try {
       const res = await api.approveMember(appId, {
         adminId: currentAdmin?.id,
@@ -256,6 +296,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         await refreshAllData();
         setInspectMember(null);
       }
+    } finally {
+      setProcessingMemberId(null);
     }
   };
 
@@ -291,11 +333,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteMember = async (appId: string) => {
+    if (isSuperAdmin) {
+      setToastMessage('⛔ Super Admin has read-only access and cannot delete member records.');
+      return;
+    }
     if (window.confirm('Are you sure you want to delete this member record?')) {
       try {
-        await api.deleteMember(appId);
+        await api.deleteMember(appId, { adminId: currentAdmin?.id, adminRole });
         setToastMessage('உறுப்பினர் பதிவு Database இல் இருந்து நீக்கப்பட்டது.');
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.status === 403) {
+          setToastMessage(`⛔ ${err.message}`);
+          return;
+        }
         deleteMember(appId);
       }
       await refreshAllData();
@@ -306,21 +356,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Add District Admin (Super Admin Feature)
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAdmin.name || !newAdmin.username || !newAdmin.password) return;
+    if (!newAdmin.name || !newAdmin.username || !newAdmin.password || !newAdmin.email) return;
     setAdminCreateError('');
     const cleanUsername = newAdmin.username.toLowerCase().trim();
     const payload = {
       name: newAdmin.name.trim(),
       username: cleanUsername,
       password: newAdmin.password,
+      email: newAdmin.email.trim(),
       role: newAdmin.role,
       district: newAdmin.district
     };
 
     try {
       const created = await api.createAdmin(payload);
-      setCreatedAdminPreview({ ...created, password: created.password || payload.password });
-      setToastMessage(`புதிய மாவட்ட நிர்வாகி (${created.district}) உருவாக்கப்பட்டார். Username: ${created.username} | Password: ${created.password || payload.password}`);
+      setCreatedAdminPreview({ ...created, password: created.password || payload.password, email: created.email || payload.email });
+      setToastMessage(`புதிய மாவட்ட நிர்வாகி (${created.district}) உருவாக்கப்பட்டார். Username: ${created.username} | Email: ${created.email || payload.email}`);
     } catch (err: any) {
       if (err?.status === 400) {
         setAdminCreateError(err.message);
@@ -336,9 +387,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       name: '',
       username: '',
       password: '',
+      email: '',
       role: 'DISTRICT_ADMIN',
       district: TN_DISTRICTS[0].name
     });
+  };
+
+  const handleUpdateAdminEmail = async (acc: AdminAccount) => {
+    const entered = window.prompt(`Update email for ${acc.name} (${acc.district}):`, acc.email || '');
+    if (entered === null) return;
+    try {
+      await api.updateAdmin(acc.id, { email: entered.trim() });
+      setToastMessage(`✓ Admin email updated for ${acc.name}`);
+      await refreshAllData();
+    } catch (err: any) {
+      setToastMessage(err.message || 'Failed to update admin email');
+    }
+  };
+
+  const handleDeleteMessageLog = async (id: string) => {
+    setMessageLogs(prev => prev.filter(m => m.id !== id));
+    try {
+      await api.deleteMessageLog(id);
+      setToastMessage('Message log entry deleted.');
+    } catch (err: any) {
+      setToastMessage(err.message || 'Failed to delete message log');
+    }
   };
 
   const handleDeleteAdminAccount = async (id: string) => {
@@ -819,6 +893,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           { id: 'WINGS', label: 'Wings Manager', badge: wingsList.length },
           { id: 'CERTIFICATES', label: 'Certificates Manager', badge: certList.length },
           { id: 'DONATIONS', label: 'Donation Ledger', badge: donationsList.length },
+          { id: 'PAYMENT', label: 'Payment Page Settings' },
           { id: 'REPORTS', label: 'Reports & Analytics' },
         ].map((tab) => (
           <button
@@ -1045,10 +1120,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                   {canApproveMember(app) ? (
                     <button
+                      disabled={processingMemberId === app.id}
                       onClick={() => handleApprove(app.id)}
-                      className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-4 py-2.5 rounded-lg text-xs cursor-pointer shadow"
+                      className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold px-4 py-2.5 rounded-lg text-xs cursor-pointer shadow"
                     >
-                      Approve & Generate ID
+                      {processingMemberId === app.id ? 'Approving...' : 'Approve & Generate ID'}
                     </button>
                   ) : (
                     <span className="bg-slate-200 dark:bg-gray-800 text-slate-700 dark:text-gray-300 text-[10px] font-extrabold px-3 py-2 rounded-lg border border-slate-300 dark:border-gray-700 inline-flex items-center gap-1" title={`Only ${app.district} District Admin can approve`}>
@@ -1100,10 +1176,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 bg-white dark:bg-slate-900 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 bg-white dark:bg-slate-900 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800">
                 <div><span className="text-slate-500 block text-[10px]">Admin ID</span><strong className="font-mono text-[#8B1E26] dark:text-amber-400">{createdAdminPreview.id}</strong></div>
                 <div><span className="text-slate-500 block text-[10px]">Name</span><strong>{createdAdminPreview.name}</strong></div>
                 <div><span className="text-slate-500 block text-[10px]">District</span><strong>{createdAdminPreview.district}</strong></div>
+                <div><span className="text-slate-500 block text-[10px]">Email</span><strong className="break-all">{createdAdminPreview.email || '—'}</strong></div>
                 <div><span className="text-slate-500 block text-[10px]">Username</span><strong className="font-mono">{createdAdminPreview.username}</strong></div>
                 <div><span className="text-slate-500 block text-[10px]">Password (Visible)</span><strong className="font-mono text-emerald-700 dark:text-emerald-300">{createdAdminPreview.password}</strong></div>
               </div>
@@ -1116,6 +1193,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <tr>
                   <th className="p-3">Admin ID</th>
                   <th className="p-3">Admin Name</th>
+                  <th className="p-3">Email ID</th>
                   <th className="p-3">Username</th>
                   <th className="p-3">Password / கடவுச்சொல்</th>
                   <th className="p-3">Assigned Role</th>
@@ -1129,6 +1207,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <tr key={acc.id} className="hover:bg-amber-50/50 dark:hover:bg-gray-800/40">
                     <td className="p-3 font-mono text-amber-700 dark:text-amber-400 font-extrabold">{acc.id}</td>
                     <td className="p-3 font-extrabold text-slate-900 dark:text-white">{acc.name}</td>
+                    <td className="p-3 text-slate-700 dark:text-slate-300">
+                      <div className="flex items-center gap-1.5">
+                        <span className="break-all">{acc.email || <span className="text-slate-400 italic">Not set</span>}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateAdminEmail(acc)}
+                          className="text-indigo-600 hover:text-indigo-800 p-1 rounded hover:bg-indigo-50 cursor-pointer"
+                          title="Edit Admin Email"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
                     <td className="p-3 font-mono font-bold text-slate-600 dark:text-slate-300">{acc.username}</td>
                     <td className="p-3">
                       <span className="font-mono font-bold text-slate-900 dark:text-amber-300 bg-amber-50 dark:bg-slate-800 border border-amber-300 dark:border-amber-700 px-2 py-0.5 rounded select-all">
@@ -1304,30 +1395,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="p-3">Donor Name</th>
                   <th className="p-3">Mobile</th>
                   <th className="p-3">Amount</th>
+                  <th className="p-3">Txn / UTR & Status</th>
                   <th className="p-3">Purpose</th>
                   <th className="p-3">Date</th>
                   <th className="p-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-gray-800 text-slate-800 dark:text-gray-200 font-semibold">
-                {donationsList.map((d) => (
-                  <tr key={d.id} className="hover:bg-amber-50/50 dark:hover:bg-gray-800/50">
-                    <td className="p-3 font-mono font-extrabold text-[#8B1E26] dark:text-amber-400">{d.receiptNumber}</td>
-                    <td className="p-3 font-extrabold text-slate-900 dark:text-white">{d.donorName}</td>
-                    <td className="p-3">+91 {d.mobile}</td>
-                    <td className="p-3 font-extrabold text-emerald-700 dark:text-emerald-400">₹{d.amount}</td>
-                    <td className="p-3 text-slate-600 dark:text-gray-300">{d.purpose}</td>
-                    <td className="p-3 text-slate-500 dark:text-gray-400">{d.date}</td>
-                    <td className="p-3 text-right">
-                      <button
-                        onClick={() => handleDeleteDonationItem(d.id)}
-                        className="text-red-600 hover:text-red-800 font-bold p-1 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {donationsList.map((d) => {
+                  const isPendingVerify = d.paymentStatus === 'PENDING_VERIFICATION';
+                  return (
+                    <tr key={d.id} className="hover:bg-amber-50/50 dark:hover:bg-gray-800/50">
+                      <td className="p-3 font-mono font-extrabold text-[#8B1E26] dark:text-amber-400">{d.receiptNumber}</td>
+                      <td className="p-3 font-extrabold text-slate-900 dark:text-white">{d.donorName}</td>
+                      <td className="p-3">+91 {d.mobile}</td>
+                      <td className="p-3 font-extrabold text-emerald-700 dark:text-emerald-400">₹{d.amount}</td>
+                      <td className="p-3">
+                        <div className="space-y-1">
+                          <span className="font-mono text-[11px] block">{d.transactionId || 'N/A'}</span>
+                          <span className={`inline-block text-[10px] font-black px-2 py-0.5 rounded-full ${
+                            isPendingVerify
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          }`}>
+                            {isPendingVerify ? 'PENDING BANK CHECK' : 'PAYMENT VERIFIED ✓'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="p-3 text-slate-600 dark:text-gray-300">{d.purpose}</td>
+                      <td className="p-3 text-slate-500 dark:text-gray-400">{d.date}</td>
+                      <td className="p-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {isPendingVerify && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await api.verifyDonationPayment(d.id);
+                                  const updated = donationsList.map(item => item.id === d.id ? res.donation : item);
+                                  setDonationsList(updated);
+                                  saveDonations(updated);
+                                  setToastMessage(`✓ Donation ${d.receiptNumber} payment verified & Payment Successful email/SMS sent!`);
+                                } catch (err: any) {
+                                  setToastMessage(err?.message || 'Failed to verify donation payment');
+                                }
+                              }}
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-2.5 py-1 rounded-lg text-[10px] cursor-pointer whitespace-nowrap"
+                            >
+                              Confirm Paid ✓
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleDeleteDonationItem(d.id)}
+                            className="text-red-600 hover:text-red-800 font-bold p-1 hover:bg-red-50 dark:hover:bg-red-950/30 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1547,6 +1675,293 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
               ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: PAYMENT PAGE SETTINGS & FEES EDITOR */}
+      {activeAdminTab === 'PAYMENT' && (
+        <div className="bg-white dark:bg-[#1E232B] rounded-2xl p-6 shadow-xl border border-slate-200 dark:border-gray-800 space-y-6">
+          <div className="border-b border-slate-200 dark:border-gray-800 pb-4 flex items-center justify-between">
+            <div>
+              <span className="text-xs font-bold text-[#8B1E26] dark:text-amber-400 bg-red-50 dark:bg-red-950/40 px-2.5 py-1 rounded uppercase border border-[#8B1E26]/20">
+                PAYMENT CONFIGURATION
+              </span>
+              <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-2 font-heading flex items-center gap-2">
+                <CreditCard className="w-5 h-5 text-[#8B1E26] dark:text-amber-400" />
+                <span>Edit Payment Page & Membership Fees / கட்டணப் பக்க அமைப்புகள்</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-gray-400">
+                Update UPI ID, QR Payee Name, Bank details, enabled payment methods, and membership category fees shown on the user payment screen.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">UPI ID (for QR Code & Display)</label>
+              <input
+                type="text"
+                value={paymentConfig.upiId}
+                onChange={(e) => setPaymentConfig({ ...paymentConfig, upiId: e.target.value })}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-mono"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">UPI Merchant / Payee Name</label>
+              <input
+                type="text"
+                value={paymentConfig.upiMerchantName}
+                onChange={(e) => setPaymentConfig({ ...paymentConfig, upiMerchantName: e.target.value })}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">Official Bank Name</label>
+              <input
+                type="text"
+                value={paymentConfig.bankName}
+                onChange={(e) => setPaymentConfig({ ...paymentConfig, bankName: e.target.value })}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 dark:text-slate-300">Account Number</label>
+                <input
+                  type="text"
+                  value={paymentConfig.bankAccountNumber}
+                  onChange={(e) => setPaymentConfig({ ...paymentConfig, bankAccountNumber: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 dark:text-slate-300">IFSC Code</label>
+                <input
+                  type="text"
+                  value={paymentConfig.bankIfsc}
+                  onChange={(e) => setPaymentConfig({ ...paymentConfig, bankIfsc: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">Payment Instructions (English)</label>
+              <input
+                type="text"
+                value={paymentConfig.paymentNote}
+                onChange={(e) => setPaymentConfig({ ...paymentConfig, paymentNote: e.target.value })}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">கட்டண வழிகாட்டுதல் (Tamil)</label>
+              <input
+                type="text"
+                value={paymentConfig.paymentNoteTamil}
+                onChange={(e) => setPaymentConfig({ ...paymentConfig, paymentNoteTamil: e.target.value })}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">
+                Razorpay Key ID (Live / Test Real Payment Gateway)
+              </label>
+              <input
+                type="text"
+                placeholder="rzp_test_... or rzp_live_..."
+                value={paymentConfig.razorpayKeyId || ''}
+                onChange={(e) => setPaymentConfig({ ...paymentConfig, razorpayKeyId: e.target.value })}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-mono"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 dark:text-slate-300">
+                Razorpay Key Secret {paymentConfig.razorpaySecretConfigured ? '(Configured ✓)' : '(Required for Real Gateway)'}
+              </label>
+              <input
+                type="password"
+                placeholder={paymentConfig.razorpaySecretConfigured ? '•••••••••••••••• (Leave blank to keep existing)' : 'Enter Razorpay Key Secret'}
+                value={razorpaySecretInput}
+                onChange={(e) => setRazorpaySecretInput(e.target.value)}
+                className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-gray-700 rounded-xl font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-200 dark:border-gray-800 text-xs">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={paymentConfig.enableUpi}
+                  onChange={(e) => setPaymentConfig({ ...paymentConfig, enableUpi: e.target.checked })}
+                />
+                <span>Enable UPI / QR</span>
+              </label>
+              <label className="inline-flex items-center gap-2 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={paymentConfig.enableCard}
+                  onChange={(e) => setPaymentConfig({ ...paymentConfig, enableCard: e.target.checked })}
+                />
+                <span>Enable Card</span>
+              </label>
+              <label className="inline-flex items-center gap-2 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={paymentConfig.enableNetBanking}
+                  onChange={(e) => setPaymentConfig({ ...paymentConfig, enableNetBanking: e.target.checked })}
+                />
+                <span>Enable Net Banking</span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              disabled={isSavingPaymentConfig}
+              onClick={async () => {
+                setIsSavingPaymentConfig(true);
+                try {
+                  const res = await api.updatePaymentSettings({
+                    ...paymentConfig,
+                    ...(razorpaySecretInput.trim() ? { razorpayKeySecret: razorpaySecretInput.trim() } : {})
+                  });
+                  if (res.config) setPaymentConfig(res.config);
+                  setRazorpaySecretInput('');
+                  setToastMessage('✓ Payment page & Razorpay gateway settings saved to database!');
+                } catch (err: any) {
+                  setToastMessage(err.message || 'Failed to save payment settings');
+                } finally {
+                  setIsSavingPaymentConfig(false);
+                }
+              }}
+              className="bg-[#8B1E26] hover:bg-[#72151C] text-white font-extrabold px-5 py-2.5 rounded-xl shadow cursor-pointer"
+            >
+              {isSavingPaymentConfig ? 'Saving...' : 'Save Payment Page Settings'}
+            </button>
+          </div>
+
+          {/* Membership Category Fees Editor */}
+          <div className="pt-4 border-t border-slate-200 dark:border-gray-800 space-y-3">
+            <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+              Membership Category Fees / உறுப்பினர் கட்டணத் தொகை திருத்தம்
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {categoriesList.map((cat) => {
+                const draftFee = feeEdits[cat.id] !== undefined ? feeEdits[cat.id] : String(cat.fee);
+                return (
+                  <div key={cat.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-slate-900 space-y-2">
+                    <div>
+                      <p className="font-extrabold text-slate-900 dark:text-white">{cat.nameTamil}</p>
+                      <p className="text-[11px] text-slate-500">{cat.name}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold">₹</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={draftFee}
+                        onChange={(e) => setFeeEdits({ ...feeEdits, [cat.id]: e.target.value })}
+                        className="w-24 px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-lg font-mono font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const num = Number(draftFee);
+                          if (isNaN(num) || num < 0) return;
+                          try {
+                            await api.updateCategoryFee(cat.id, num);
+                            const updated = categoriesList.map(c => c.id === cat.id ? { ...c, fee: num } : c);
+                            setCategoriesList(updated);
+                            saveCategories(updated);
+                            setToastMessage(`✓ ${cat.name} fee updated to ₹${num}`);
+                          } catch (err: any) {
+                            setToastMessage(err.message || 'Failed to update fee');
+                          }
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg font-bold cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* All 23 Wings Payment Fees Editor */}
+          <div className="pt-4 border-t border-slate-200 dark:border-gray-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                  All {wingsList.length} Wings Payment Fees / அனைத்து {wingsList.length} பாசறைப் பிரிவுகள் கட்டண அமைப்பு
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-gray-400">
+                  All 23 Sangam Wings and their fees appear live on the user Payment Page.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingWingFees}
+                onClick={async () => {
+                  setIsSavingWingFees(true);
+                  try {
+                    const payload = wingsList.map(w => ({
+                      id: w.id,
+                      fee: Number(wingFeeEdits[w.id] !== undefined ? wingFeeEdits[w.id] : (w.fee ?? 100))
+                    }));
+                    await api.updateAllPasaraiFees(payload);
+                    const updated = wingsList.map(w => {
+                      const f = Number(wingFeeEdits[w.id] !== undefined ? wingFeeEdits[w.id] : (w.fee ?? 100));
+                      return { ...w, fee: Number.isNaN(f) ? 100 : f };
+                    });
+                    setWingsList(updated);
+                    savePasaraiWings(updated);
+                    setToastMessage(`✓ Saved payment fees for all ${wingsList.length} wings!`);
+                  } catch (err: any) {
+                    setToastMessage(err?.message || 'Failed to save wing fees');
+                  } finally {
+                    setIsSavingWingFees(false);
+                  }
+                }}
+                className="bg-[#8B1E26] hover:bg-[#72151C] text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer shadow"
+              >
+                {isSavingWingFees ? 'Saving...' : `Save All ${wingsList.length} Wings Fees`}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {wingsList.map((w) => {
+                const draftW = wingFeeEdits[w.id] !== undefined ? wingFeeEdits[w.id] : String(w.fee ?? 100);
+                return (
+                  <div key={w.id} className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-slate-900 dark:text-white truncate">{w.nameTamil}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{w.name}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-bold">₹</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={draftW}
+                        onChange={(e) => setWingFeeEdits({ ...wingFeeEdits, [w.id]: e.target.value })}
+                        className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-lg font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -1772,8 +2187,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onClick={async () => {
                     setIsSendingTestSms(true);
                     try {
-                      await api.testSmsDispatch(testMobileInput);
-                      setToastMessage(`Random OTP successfully dispatched to +91 ${testMobileInput}!`);
+                      const res = await api.testSmsDispatch(testMobileInput);
+                      if (res.smsDelivered) {
+                        setToastMessage(`✓ Live SMS OTP delivered to +91 ${testMobileInput}!`);
+                      } else {
+                        setToastMessage(`⚠️ SMS blocked by gateway: ${res.smsError || 'Check Fast2SMS/2Factor account'}${res.emailDelivered ? ` (Email OTP sent to ${res.emailSentTo})` : ''}`);
+                      }
                       api.getMessageLogs().then(setMessageLogs).catch(() => {});
                     } catch (err: any) {
                       setToastMessage(err.message || 'Failed to send test SMS');
@@ -1810,8 +2229,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   : 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300'
               }`}>
                 <span className={`w-2 h-2 rounded-full ${emailSettings?.smtpConfigured ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-                <span>{emailSettings?.smtpConfigured ? 'SMTP Email Active' : 'SMTP Not Configured'}</span>
+                <span>{emailSettings?.activeEmailProvider || (emailSettings?.smtpConfigured ? 'Email Active' : 'Not Configured')}</span>
               </span>
+            </div>
+
+            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3 text-[11px] text-amber-900 dark:text-amber-200">
+              <strong>Render Free Tier Note:</strong> Render Free blocks SMTP ports (587/465). For live emails on <strong>Render + Localhost</strong>, set a free <strong>Brevo API Key</strong> (300 emails/day via HTTPS) or <strong>Google Apps Script Webhook URL</strong> below.
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
@@ -1879,7 +2302,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div className="space-y-1 md:col-span-2">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Gmail App Password (16-char password, not normal login password)
+                  Gmail App Password (16-char password, for Local / Paid Server)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1887,6 +2310,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     placeholder={emailSettings?.smtpConfigured ? '•••••••••••••••• (Configured — leave blank to keep)' : 'xxxx xxxx xxxx xxxx'}
                     value={smtpPassInput}
                     onChange={(e) => setSmtpPassInput(e.target.value)}
+                    className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Brevo API Key (Free HTTPS — Works on Render)
+                </label>
+                <input
+                  type="password"
+                  placeholder={emailSettings?.brevoConfigured ? '•••••••••••••••• (Brevo Configured)' : 'xkeysib-... (brevo.com)'}
+                  value={brevoKeyInput}
+                  onChange={(e) => setBrevoKeyInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                />
+              </div>
+
+              <div className="space-y-1 md:col-span-2">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  OR Google Apps Script Email Webhook URL (Free Gmail via HTTPS on Render)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    placeholder={emailSettings?.webhookConfigured ? 'Configured (paste new URL to replace)' : 'https://script.google.com/macros/s/.../exec'}
+                    value={webhookUrlInput}
+                    onChange={(e) => setWebhookUrlInput(e.target.value)}
                     className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-gray-700 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-600"
                   />
                   <button
@@ -1900,14 +2351,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           smtp_port: smtpPortInput.trim() || '587',
                           smtp_user: smtpUserInput.trim(),
                           smtp_pass: smtpPassInput.trim() || undefined,
+                          brevo_api_key: brevoKeyInput.trim() || undefined,
+                          email_webhook_url: webhookUrlInput.trim() || undefined,
                           admin_email: adminEmailInput.trim(),
                           admin_mobile: adminMobileInput.trim(),
                         });
                         const updated = await api.getEmailSettings();
                         setEmailSettings(updated);
                         setSmtpPassInput('');
+                        setBrevoKeyInput('');
                         if (updated.adminEmail) setTestEmailInput(updated.adminEmail);
-                        setToastMessage('Email (SMTP) & Admin Alert settings saved successfully!');
+                        setToastMessage('Email & Admin Alert settings saved successfully!');
                       } catch (err: any) {
                         setToastMessage(err.message || 'Failed to save Email settings');
                       } finally {
@@ -2029,9 +2483,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <Clock className="w-3 h-3" />
                         <span>{msg.createdAt || 'Recent'}</span>
-                        <span className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 text-[10px] font-bold px-1.5 py-0.5 rounded ml-1">
-                          ✓ DELIVERED
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ml-1 ${
+                          msg.status === 'FAILED'
+                            ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
+                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                        }`}>
+                          {msg.status === 'FAILED' ? '✕ FAILED' : '✓ DELIVERED'}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMessageLog(msg.id)}
+                          title="Delete message log"
+                          className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40 p-1 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
@@ -2554,6 +3020,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div>
+                <label className="block font-bold mb-1">District Admin Email ID *</label>
+                <input
+                  type="email"
+                  required
+                  value={newAdmin.email}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, email: e.target.value })}
+                  placeholder="e.g. madurai.admin@gmail.com"
+                  className="w-full p-2.5 bg-slate-50 border rounded-lg font-semibold"
+                />
+              </div>
+
+              <div>
                 <label className="block font-bold mb-1">Login Username *</label>
                 <input
                   type="text"
@@ -2974,17 +3452,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </div>
 
+              {/* Payment Verification Box */}
+              <div className={`p-4 rounded-xl border space-y-2 ${
+                inspectMember.paymentStatus === 'PENDING_VERIFICATION'
+                  ? 'bg-amber-50 border-amber-300'
+                  : 'bg-emerald-50 border-emerald-300'
+              }`}>
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-xs">
+                    Payment Verification ({inspectMember.paymentMethod || 'UPI'}): ₹{inspectMember.paymentAmount}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                    inspectMember.paymentStatus === 'PENDING_VERIFICATION'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-emerald-600 text-white'
+                  }`}>
+                    {inspectMember.paymentStatus === 'PENDING_VERIFICATION' ? 'PENDING BANK CHECK' : 'PAYMENT VERIFIED ✓'}
+                  </span>
+                </div>
+                <p className="font-mono text-[11px]">UTR / Transaction ID: <strong>{inspectMember.paymentTransactionId || 'N/A'}</strong></p>
+                {inspectMember.paymentProofUrl && (
+                  <img src={inspectMember.paymentProofUrl} alt="Payment Proof" className="max-h-36 rounded border border-slate-300 object-contain" />
+                )}
+                {inspectMember.paymentStatus === 'PENDING_VERIFICATION' && canApproveMember(inspectMember) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await api.verifyMemberPayment(inspectMember.id, {
+                          adminId: currentAdmin?.id,
+                          adminRole,
+                          adminDistrict
+                        });
+                        setInspectMember(res.member);
+                        const updated = membersList.map(m => m.id === inspectMember.id ? res.member : m);
+                        setMembersList(updated);
+                        saveMembers(updated);
+                        setToastMessage('✓ Real payment confirmed & Payment Successful email/SMS sent to member!');
+                      } catch (err: any) {
+                        setToastMessage(err?.message || 'Failed to verify payment');
+                      }
+                    }}
+                    className="mt-1 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold px-4 py-2 rounded-lg text-xs cursor-pointer"
+                  >
+                    Confirm Real Bank Payment Received ✓
+                  </button>
+                )}
+              </div>
+
               {/* Approval & Delete Actions */}
               <div className="pt-4 border-t border-slate-200 space-y-3">
                 {inspectMember.status === 'PENDING' && (
                   canApproveMember(inspectMember) ? (
                     <div className="flex flex-col gap-2">
                       <button
+                        disabled={processingMemberId === inspectMember.id || inspectMember.paymentStatus === 'PENDING_VERIFICATION'}
                         onClick={() => handleApprove(inspectMember.id)}
-                        className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-3.5 rounded-xl uppercase tracking-wider cursor-pointer shadow-lg flex items-center justify-center gap-2 text-xs sm:text-sm transition-all"
+                        className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold py-3.5 rounded-xl uppercase tracking-wider cursor-pointer shadow-lg flex items-center justify-center gap-2 text-xs sm:text-sm transition-all"
                       >
                         <CheckCircle2 className="w-5 h-5 text-amber-300" />
-                        <span>APPROVE APPLICATION & ASSIGN MEMBERSHIP ID ({inspectMember.district} District Admin)</span>
+                        <span>
+                          {inspectMember.paymentStatus === 'PENDING_VERIFICATION'
+                            ? 'VERIFY BANK PAYMENT ABOVE FIRST BEFORE APPROVING'
+                            : processingMemberId === inspectMember.id
+                            ? 'APPROVING...'
+                            : `APPROVE APPLICATION & ASSIGN MEMBERSHIP ID (${inspectMember.district} District Admin)`}
+                        </span>
                       </button>
                       <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
                         Approving immediately updates SQLite database, assigns next sequential membership ID, and dispatches SMS notification to the member.
@@ -3009,12 +3542,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       REJECT
                     </button>
                   )}
-                  <button
-                    onClick={() => handleDeleteMember(inspectMember.id)}
-                    className="bg-red-600 hover:bg-red-500 text-white font-bold py-2 px-4 rounded text-xs cursor-pointer ml-auto"
-                  >
-                    DELETE MEMBER RECORD
-                  </button>
+                  {!isSuperAdmin ? (
+                    <button
+                      onClick={() => handleDeleteMember(inspectMember.id)}
+                      className="bg-red-600 hover:bg-red-500 text-white font-bold py-2 px-4 rounded text-xs cursor-pointer ml-auto"
+                    >
+                      DELETE MEMBER RECORD
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-bold text-slate-500 ml-auto inline-flex items-center gap-1">
+                      <Lock className="w-3.5 h-3.5" /> Read-Only Access (Super Admin cannot delete members)
+                    </span>
+                  )}
                 </div>
               </div>
 

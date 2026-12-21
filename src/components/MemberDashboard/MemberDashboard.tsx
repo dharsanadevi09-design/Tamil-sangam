@@ -2,9 +2,9 @@ import React, { useState, useEffect } from 'react';
 import type { MemberApplication, DonationRecord, SystemNotification } from '../../types';
 import { DigitalIdCard } from '../IdCard/DigitalIdCard';
 import { DonationReceipt } from '../Donation/DonationReceipt';
-import { getDonations, getCertificates, getNotifications, saveDonations } from '../../services/storageService';
+import { getDonations, getCertificates, getNotifications, saveDonations, deleteLocalNotification } from '../../services/storageService';
 import { api } from '../../services/apiClient';
-import { User, QrCode, CreditCard, Heart, Award, Bell, ShieldCheck, LogOut, CheckCircle2, Clock, Mail, FileText } from 'lucide-react';
+import { User, QrCode, CreditCard, Heart, Award, Bell, ShieldCheck, LogOut, CheckCircle2, Clock, Mail, Trash2, FileText } from 'lucide-react';
 
 interface MemberDashboardProps {
   member: MemberApplication;
@@ -22,6 +22,7 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<'CARD' | 'PROFILE' | 'MEMBERSHIP' | 'PAYMENTS' | 'DONATIONS' | 'CERTIFICATES' | 'EVENTS' | 'NOTIFICATIONS'>('CARD');
   const [selectedDonation, setSelectedDonation] = useState<DonationRecord | null>(null);
   const [liveNotifications, setLiveNotifications] = useState<SystemNotification[]>([]);
+  const [deletedNotifIds, setDeletedNotifIds] = useState<string[]>([]);
   const [liveDonations, setLiveDonations] = useState<DonationRecord[]>(() => getDonations());
 
   useEffect(() => {
@@ -49,14 +50,25 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   );
   const memberCertificates = getCertificates().filter(c => c.memberId === member.id || c.memberName === member.fullName);
   
-  // Combine local and database notifications, deduplicating by ID
+  // Combine local and database notifications, deduplicating by ID and hiding deleted ones
   const localNotifs = getNotifications().filter(n => !n.recipientMobile || n.recipientMobile === member.mobile);
   const allNotifMap = new Map<string, SystemNotification>();
   liveNotifications.forEach(n => allNotifMap.set(n.id, n));
   localNotifs.forEach(n => {
     if (!allNotifMap.has(n.id)) allNotifMap.set(n.id, n);
   });
-  const notifications = Array.from(allNotifMap.values());
+  const notifications = Array.from(allNotifMap.values()).filter(n => !deletedNotifIds.includes(n.id));
+
+  const handleDeleteNotification = async (id: string) => {
+    setDeletedNotifIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+    setLiveNotifications(prev => prev.filter(n => n.id !== id));
+    deleteLocalNotification(id);
+    try {
+      await api.deleteNotification(id);
+    } catch (err) {
+      console.warn('Delete notification fallback:', err);
+    }
+  };
 
   return (
     <div className="bg-[#FAF8F5] dark:bg-slate-950 text-slate-800 dark:text-gray-100 min-h-screen py-10 transition-colors duration-300">
@@ -457,19 +469,41 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
           {/* TAB 7: Notifications */}
           {activeTab === 'NOTIFICATIONS' && (
             <div className="space-y-4">
-              <div className="border-b border-slate-200 dark:border-gray-800 pb-4">
-                <h3 className="text-xl font-extrabold text-[#8B1E26] dark:text-amber-400 font-heading">Organisation Announcements</h3>
+              <div className="border-b border-slate-200 dark:border-gray-800 pb-4 flex items-center justify-between">
+                <h3 className="text-xl font-extrabold text-[#8B1E26] dark:text-amber-400 font-heading">
+                  {currentLang === 'ta' ? 'அறிவிப்புகள் & செய்திகள்' : 'Organisation Announcements & Notifications'}
+                </h3>
+                <span className="text-xs font-bold text-slate-500 dark:text-gray-400">
+                  {notifications.length} {currentLang === 'ta' ? 'அறிவிப்புகள்' : 'messages'}
+                </span>
               </div>
 
-              {notifications.map(n => (
-                <div key={n.id} className="p-3.5 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-gray-800 text-xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-900 dark:text-white">{n.title}</span>
-                    <span className="text-[10px] text-slate-400">{n.date}</span>
-                  </div>
-                  <p className="text-slate-600 dark:text-gray-300">{n.message}</p>
+              {notifications.length === 0 ? (
+                <div className="text-center py-10 bg-slate-50 dark:bg-slate-900/60 rounded-2xl border border-dashed border-slate-200 dark:border-gray-800 text-xs text-slate-500 dark:text-gray-400">
+                  <Bell className="w-8 h-8 mx-auto mb-2 opacity-40" />
+                  <p>{currentLang === 'ta' ? 'அறிவிப்புகள் எதுவும் இல்லை.' : 'No notifications remaining.'}</p>
                 </div>
-              ))}
+              ) : (
+                notifications.map(n => (
+                  <div key={n.id} className="p-3.5 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-gray-800 text-xs space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">{n.title}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[10px] text-slate-400">{n.date}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteNotification(n.id)}
+                          title={currentLang === 'ta' ? 'அறிவிப்பை நீக்குக' : 'Delete notification'}
+                          className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40 p-1 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-slate-600 dark:text-gray-300">{n.message}</p>
+                  </div>
+                ))
+              )}
             </div>
           )}
 

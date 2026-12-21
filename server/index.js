@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -16,10 +17,12 @@ import {
   notifyContactResolved,
   notifyMemberLogin,
   notifyEventRegistration,
+  notifyUsersAboutNewEvent,
+  notifyUsersAboutNewNews,
   getSetting,
   setSetting,
   resetEmailTransporter,
-  getAdminNotificationContacts,
+  getActiveEmailStatus,
   sendTestEmail
 } from './notificationService.js';
 
@@ -216,7 +219,7 @@ app.get('/api/members/check-mobile/:mobile', async (req, res) => {
 // Step 1: Send OTP to User Mobile
 app.post('/api/auth/send-otp', async (req, res) => {
   try {
-    const { mobile, purpose = 'LOGIN' } = req.body;
+    const { mobile, purpose = 'LOGIN', email = '' } = req.body;
     if (!mobile) {
       return res.status(400).json({ error: 'Mobile number is required' });
     }
@@ -241,13 +244,21 @@ app.post('/api/auth/send-otp', async (req, res) => {
       });
     }
 
-    const result = await generateAndSaveOtp(cleanMobile, purpose);
+    const result = await generateAndSaveOtp(cleanMobile, purpose, email);
     res.json({
       success: true,
-      message: 'OTP dispatched successfully via SMS to user mobile',
+      message: result.smsDelivered
+        ? 'OTP dispatched via SMS to user mobile'
+        : result.emailDelivered
+          ? `OTP dispatched via free Email to ${result.emailSentTo}`
+          : 'OTP generated (SMS gateway requires verification/credits)',
       mobile: result.cleanMobile,
       expiresAt: result.expiresAt,
       isRealSmsActive: result.isRealSmsGatewayActive,
+      smsDelivered: result.smsDelivered,
+      smsError: result.smsError,
+      emailSentTo: result.emailSentTo,
+      emailDelivered: result.emailDelivered,
       isAlreadyRegistered: !!existingMember,
       existingMember: existingMember || null
     });
@@ -428,32 +439,346 @@ app.get('/api/members/:id', async (req, res) => {
   }
 });
 
-// Create new Member Application (after payment)
+function isValidTransactionRef(txn, allowRazorpay = true) {
+  const clean = String(txn || '').trim();
+  if (allowRazorpay && /^pay_[A-Za-z0-9]{10,40}$/.test(clean)) return true;
+  if (!/^[A-Za-z0-9_-]{10,36}$/.test(clean)) return false;
+  const upper = clean.toUpperCase();
+  if (/^(.)\1+$/.test(upper)) return false; // e.g. 0000000000, 1111111111
+  if (['1234567890', '0123456789', '123456789012', 'TEST123456', 'DUMMY12345', 'FAKE123456', 'SAMPLE1234'].includes(upper)) {
+    return false;
+  }
+  if (/^(TEST|FAKE|DUMMY|DEMO|SAMPLE)/i.test(upper)) return false;
+  return true;
+}
+
+async function resolveRazorpayCreds() {
+  const keyId = (process.env.RAZORPAY_KEY_ID || (await getSetting('razorpay_key_id')) || '').trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET || (await getSetting('razorpay_key_secret')) || '').trim();
+  return { keyId, keySecret, enabled: Boolean(keyId && keySecret) };
+}
+
+async function verifyRazorpayPaymentServer({ orderId, paymentId, signature, expectedAmountInr }) {
+  const { keyId, keySecret, enabled } = await resolveRazorpayCreds();
+  if (!enabled) {
+    throw new Error('Razorpay payment gateway is not configured on server.');
+  }
+  if (!orderId || !paymentId || !signature) {
+    throw new Error('Incomplete Razorpay payment proof.');
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', keySecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+
+  const sigBuf = Buffer.from(String(signature).trim(), 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    throw new Error('Invalid Razorpay cryptographic signature. Payment could not be verified.');
+  }
+
+  const authHeader = 'Basic ' + Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  const payRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+    headers: { Authorization: authHeader }
+  });
+  const payData = await payRes.json().catch(() => ({}));
+  if (!payRes.ok) {
+    throw new Error(payData?.error?.description || 'Failed to verify payment status with Razorpay.');
+  }
+  if (!['captured', 'authorized'].includes(String(payData.status || '').toLowerCase())) {
+    throw new Error(`Payment not completed on Razorpay (status: ${payData.status || 'unknown'}).`);
+  }
+  const minPaise = Math.round(Number(expectedAmountInr || 0) * 100);
+  if (minPaise > 0 && Number(payData.amount || 0) < minPaise) {
+    throw new Error('Paid amount on Razorpay does not match the required fee.');
+  }
+  return { verified: true, payment: payData };
+}
+
+// Payment Gateway Status & Razorpay Order / Verification
+app.get('/api/payments/gateway-status', async (req, res) => {
+  try {
+    const creds = await resolveRazorpayCreds();
+    res.json({
+      razorpayEnabled: creds.enabled,
+      razorpayKeyId: creds.enabled ? creds.keyId : ''
+    });
+  } catch {
+    res.json({ razorpayEnabled: false, razorpayKeyId: '' });
+  }
+});
+
+app.post('/api/payments/razorpay/create-order', async (req, res) => {
+  try {
+    const { amount, receipt, notes } = req.body || {};
+    const inrAmount = Number(amount);
+    if (!inrAmount || Number.isNaN(inrAmount) || inrAmount <= 0) {
+      return res.status(400).json({ error: 'Valid payable amount (INR) is required.' });
+    }
+
+    const creds = await resolveRazorpayCreds();
+    if (!creds.enabled) {
+      return res.status(400).json({
+        error: 'Live Razorpay Gateway keys are not configured. Configure Razorpay Key ID & Secret in Admin Payment Settings.'
+      });
+    }
+
+    const authHeader = 'Basic ' + Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
+    const amountPaise = Math.round(inrAmount * 100);
+    const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt: String(receipt || `TS-${Date.now()}`).slice(0, 40),
+        notes: notes || {}
+      })
+    });
+
+    const orderData = await rzpRes.json().catch(() => ({}));
+    if (!rzpRes.ok || !orderData.id) {
+      return res.status(400).json({ error: orderData?.error?.description || 'Failed to create Razorpay order.' });
+    }
+
+    res.json({
+      success: true,
+      orderId: orderData.id,
+      amountPaise: orderData.amount,
+      currency: orderData.currency || 'INR',
+      keyId: creds.keyId
+    });
+  } catch (err) {
+    console.error('Error creating Razorpay order:', err);
+    res.status(500).json({ error: 'Failed to create Razorpay order' });
+  }
+});
+
+app.post('/api/payments/razorpay/verify', async (req, res) => {
+  try {
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, expectedAmount } = req.body || {};
+    const verification = await verifyRazorpayPaymentServer({
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      signature: razorpay_signature,
+      expectedAmountInr: expectedAmount
+    });
+
+    res.json({
+      success: true,
+      verified: verification.verified,
+      paymentStatus: 'VERIFIED',
+      transactionId: razorpay_payment_id
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, verified: false, error: err.message });
+  }
+});
+
+// Step 2 Gate: Verify Mobile OTP + Membership Fee + Wing Fee before Registration Form
+app.post('/api/payments/verify-membership', async (req, res) => {
+  try {
+    const {
+      mobile,
+      categoryId,
+      pasaraiId,
+      paymentMethod,
+      transactionId,
+      amount,
+      paymentConfirmed,
+      paymentProofUrl,
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature
+    } = req.body || {};
+
+    const cleanMobile = String(mobile || '').replace(/\D/g, '').slice(-10);
+    if (!cleanMobile || cleanMobile.length !== 10) {
+      return res.status(400).json({ error: 'சரியான 10 இலக்க மொபைல் எண் தேவை / Valid 10-digit mobile number is required.' });
+    }
+
+    const verifiedOtp = await db.get(
+      "SELECT id FROM otps WHERE mobile = ? AND purpose = 'REGISTRATION' AND verified = 1 ORDER BY createdAt DESC LIMIT 1",
+      cleanMobile
+    );
+    if (!verifiedOtp) {
+      return res.status(403).json({
+        error: 'முதலில் உங்கள் கைபேசி எண்ணிற்கு OTP சரிபார்ப்பு செய்யவும் / Please verify your mobile OTP before paying membership fee.'
+      });
+    }
+
+    const category = categoryId ? await db.get('SELECT * FROM categories WHERE id = ?', categoryId) : null;
+    const wing = pasaraiId ? await db.get('SELECT * FROM pasarai WHERE id = ?', pasaraiId) : null;
+
+    const categoryFee = Number(category?.fee || 0);
+    const wingFee = Number(wing?.fee ?? 0);
+    const expectedTotal = categoryFee + wingFee;
+    const paidAmount = Number(amount);
+
+    if (!paidAmount || Number.isNaN(paidAmount) || paidAmount <= 0) {
+      return res.status(400).json({ error: 'சரியான கட்டணத் தொகை தேவை / Valid payable amount is required.' });
+    }
+    if (expectedTotal > 0 && paidAmount < expectedTotal) {
+      return res.status(400).json({
+        error: `உறுப்பினர் + பாசறை கட்டணம் ₹${expectedTotal} முழுமையாக செலுத்தப்பட வேண்டும் / Full fee of ₹${expectedTotal} (Category ₹${categoryFee} + Wing ₹${wingFee}) is required.`
+      });
+    }
+
+    let finalPaymentStatus = 'PENDING_VERIFICATION';
+    let cleanTxn = String(transactionId || '').trim();
+
+    const gateway = await resolveRazorpayCreds();
+    if (razorpayOrderId && razorpayPaymentId && razorpaySignature) {
+      await verifyRazorpayPaymentServer({
+        orderId: razorpayOrderId,
+        paymentId: razorpayPaymentId,
+        signature: razorpaySignature,
+        expectedAmountInr: paidAmount
+      });
+      finalPaymentStatus = 'VERIFIED';
+      cleanTxn = razorpayPaymentId;
+    } else {
+      if (gateway.enabled) {
+        return res.status(400).json({
+          error: 'Razorpay payment must be completed online before proceeding.'
+        });
+      }
+      if (!paymentConfirmed) {
+        return res.status(400).json({
+          error: 'கட்டணம் செலுத்தியதை உறுதிப்படுத்தவும் / Please complete and confirm the payment first.'
+        });
+      }
+      if (!isValidTransactionRef(cleanTxn, false)) {
+        return res.status(400).json({
+          error: 'உண்மையான 10-30 இலக்க UPI UTR / வங்கி பரிவர்த்தனை எண்ணை உள்ளிடவும் (TEST/123456 போன்றவை ஏற்கப்படாது) / Enter a valid 10–30 char real UPI UTR or Bank Reference number.'
+        });
+      }
+    }
+
+    const duplicateTxn = await db.get(
+      'SELECT id FROM members WHERE LOWER(paymentTransactionId) = LOWER(?) LIMIT 1',
+      cleanTxn
+    );
+    if (duplicateTxn) {
+      return res.status(409).json({
+        error: 'இந்த Transaction ID / UTR ஏற்கனவே பயன்படுத்தப்பட்டுள்ளது / This Transaction ID / UTR has already been used.'
+      });
+    }
+
+    const today = new Date().toISOString().split('T')[0];
+    res.json({
+      success: true,
+      verified: finalPaymentStatus === 'VERIFIED',
+      paymentStatus: finalPaymentStatus,
+      message: finalPaymentStatus === 'VERIFIED'
+        ? 'Real payment verified via Razorpay. You may proceed to complete membership.'
+        : 'UTR proof recorded (Pending Admin Bank Verification). Complete your profile; real payment will be verified before membership approval.',
+      payment: {
+        transactionId: cleanTxn,
+        paymentMethod: paymentMethod || 'UPI / GPay',
+        amount: paidAmount,
+        categoryId: category?.id || categoryId || 'CAT-GEN',
+        categoryName: category?.name || 'General Member',
+        pasaraiId: wing?.id || pasaraiId || 'PAS-01',
+        pasaraiName: wing?.nameTamil || wing?.name || 'இளைஞர் பாசறை',
+        wingFee,
+        paymentDate: today,
+        paymentStatus: finalPaymentStatus,
+        paymentProofUrl: paymentProofUrl || '',
+        razorpayOrderId: razorpayOrderId || '',
+        razorpayPaymentId: razorpayPaymentId || '',
+        razorpaySignature: razorpaySignature || ''
+      }
+    });
+  } catch (err) {
+    console.error('Error verifying membership payment:', err);
+    res.status(400).json({ error: err.message || 'Failed to verify membership payment' });
+  }
+});
+
+// Create new Member Application (ONLY after OTP + Payment submission/verification)
 app.post('/api/members', async (req, res) => {
   try {
     const appData = req.body;
     const id = `APP-${Date.now().toString().slice(-4)}`;
     const today = new Date().toISOString().split('T')[0];
 
-    if (!appData.paymentTransactionId || !(Number(appData.paymentAmount) > 0)) {
-      return res.status(400).json({ error: 'Payment must be completed before membership registration can be submitted.' });
+    const cleanMobile = String(appData.mobile || '').replace(/\D/g, '').slice(-10);
+    if (!cleanMobile || cleanMobile.length !== 10) {
+      return res.status(400).json({ error: 'Valid 10-digit mobile number is required.' });
+    }
+
+    const verifiedOtp = await db.get(
+      "SELECT id FROM otps WHERE mobile = ? AND purpose = 'REGISTRATION' AND verified = 1 ORDER BY createdAt DESC LIMIT 1",
+      cleanMobile
+    );
+    if (!verifiedOtp) {
+      return res.status(403).json({
+        error: 'கைபேசி OTP சரிபார்ப்பு இல்லாமல் உறுப்பினர் ஆக முடியாது / Mobile OTP verification is required before becoming a member.'
+      });
+    }
+
+    let cleanTxn = String(appData.paymentTransactionId || '').trim();
+    const paidAmount = Number(appData.paymentAmount);
+    if (!(paidAmount > 0)) {
+      return res.status(400).json({
+        error: 'உறுப்பினர் கட்டணம் செலுத்தப்பட்ட பின்னரே உறுப்பினர் ஆக முடியும் / Payment must be completed before registration can be submitted.'
+      });
+    }
+
+    let serverPaymentStatus = 'PENDING_VERIFICATION';
+    if (appData.razorpayOrderId && appData.razorpayPaymentId && appData.razorpaySignature) {
+      await verifyRazorpayPaymentServer({
+        orderId: appData.razorpayOrderId,
+        paymentId: appData.razorpayPaymentId,
+        signature: appData.razorpaySignature,
+        expectedAmountInr: paidAmount
+      });
+      serverPaymentStatus = 'VERIFIED';
+      cleanTxn = appData.razorpayPaymentId;
+    } else if (!isValidTransactionRef(cleanTxn, false)) {
+      return res.status(400).json({
+        error: 'உண்மையான 10-30 இலக்க UPI UTR / வங்கி பரிவர்த்தனை எண் தேவை / Valid 10–30 char real Transaction ID / UTR is required.'
+      });
+    }
+
+    const duplicateTxn = await db.get(
+      'SELECT id FROM members WHERE LOWER(paymentTransactionId) = LOWER(?) LIMIT 1',
+      cleanTxn
+    );
+    if (duplicateTxn) {
+      return res.status(409).json({
+        error: 'இந்த Transaction ID / UTR ஏற்கனவே பயன்படுத்தப்பட்டுள்ளது / This Transaction ID / UTR has already been used.'
+      });
+    }
+
+    const cat = appData.categoryId ? await db.get('SELECT * FROM categories WHERE id = ?', appData.categoryId) : null;
+    const wing = appData.pasaraiId ? await db.get('SELECT * FROM pasarai WHERE id = ?', appData.pasaraiId) : null;
+    const minRequired = Number(cat?.fee || 0) + Number(wing?.fee ?? 0);
+    if (minRequired > 0 && paidAmount < minRequired) {
+      return res.status(400).json({
+        error: `Paid amount (₹${paidAmount}) is less than required Category + Wing fee (₹${minRequired}).`
+      });
     }
 
     // NOTE: ID Card Number (membershipNumber) is ONLY generated when Admin approves!
-    // On payment success, status is PENDING and sent to Admin's pending review list.
     await db.run(`
       INSERT INTO members (
         id, membershipNumber, mobileVerified, fullName, nameTamil, dob, gender, guardianName,
         occupation, education, bloodGroup, mobile, whatsapp, email, altMobile, doorNo, street,
         village, postOffice, taluk, district, state, pincode, country, aadhaarNumber, aadhaarDocUrl,
         photoUrl, categoryId, categoryName, pasaraiId, pasaraiName, paymentMethod, paymentAmount,
-        paymentTransactionId, paymentDate, status, joiningDate, validityDate, rejectionReason, qrCodeData
+        paymentTransactionId, paymentDate, paymentStatus, paymentProofUrl, status, joiningDate, validityDate, rejectionReason, qrCodeData
       ) VALUES (
         ?, NULL, 1, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, 'PENDING', ?, NULL, '', ''
+        ?, ?, ?, ?, 'PENDING', ?, NULL, '', ''
       )
     `,
       id,
@@ -486,30 +811,48 @@ app.post('/api/members', async (req, res) => {
       appData.pasaraiId || 'PAS-01',
       appData.pasaraiName || 'இளைஞர் பாசறை',
       appData.paymentMethod || 'UPI / GPay',
-      appData.paymentAmount || 100,
-      appData.paymentTransactionId || `TXN-${Date.now().toString().slice(-6)}`,
+      paidAmount,
+      cleanTxn,
       appData.paymentDate || today,
+      serverPaymentStatus,
+      appData.paymentProofUrl || '',
       today
     );
 
     const created = await db.get('SELECT * FROM members WHERE id = ?', id);
 
-    // Trigger Payment Confirmation Email & SMS to User AND Alert to Admin
-    await notifyMembershipPayment({
-      member: created,
-      amount: created.paymentAmount,
-      paymentMethod: created.paymentMethod,
-      transactionId: created.paymentTransactionId
-    });
+    // Send "Payment Successful" Email/SMS ONLY if payment was cryptographically VERIFIED!
+    // If manual UTR (PENDING_VERIFICATION), only alert District Admin to verify bank credit first.
+    if (serverPaymentStatus === 'VERIFIED') {
+      await notifyMembershipPayment({
+        member: created,
+        amount: created.paymentAmount,
+        paymentMethod: created.paymentMethod,
+        transactionId: created.paymentTransactionId
+      });
+    } else {
+      await notifyAdmin({
+        title: `Verify Membership UTR: ${created.id} (${created.district})`,
+        message: `${created.fullName} (+91 ${created.mobile}) submitted UTR ${created.paymentTransactionId} for ₹${created.paymentAmount}. Check bank account and confirm payment before approving.`,
+        type: 'MEMBERSHIP',
+        recipientMobile: created.mobile,
+        district: created.district,
+        districtOnly: true,
+        subject: `Bank Verification Required - Membership ${created.id} (UTR: ${created.paymentTransactionId})`
+      });
+    }
 
     res.status(201).json({
       success: true,
-      message: 'Payment confirmed. Application submitted to District Admin for approval.',
+      paymentStatus: serverPaymentStatus,
+      message: serverPaymentStatus === 'VERIFIED'
+        ? 'Payment verified. Application submitted to District Admin for approval.'
+        : 'Application submitted with UTR proof. Pending bank payment verification by District Admin.',
       member: created
     });
   } catch (err) {
     console.error('Error creating member:', err);
-    res.status(500).json({ error: 'Failed to create member application' });
+    res.status(500).json({ error: err.message || 'Failed to create member application' });
   }
 });
 
@@ -548,6 +891,38 @@ async function verifyDistrictAdminPermission(req, member) {
   return { allowed: true };
 }
 
+// District Admin confirms real bank/UPI payment received for a Member
+app.put('/api/members/:id/verify-payment', async (req, res) => {
+  try {
+    const member = await db.get('SELECT * FROM members WHERE id = ?', req.params.id);
+    if (!member) {
+      return res.status(404).json({ error: 'Member not found' });
+    }
+    const perm = await verifyDistrictAdminPermission(req, member);
+    if (!perm.allowed) {
+      return res.status(perm.status).json({ error: perm.error });
+    }
+
+    await db.run(
+      "UPDATE members SET paymentStatus = 'VERIFIED', updatedAt = CURRENT_TIMESTAMP WHERE id = ?",
+      member.id
+    );
+    const updated = await db.get('SELECT * FROM members WHERE id = ?', member.id);
+
+    await notifyMembershipPayment({
+      member: updated,
+      amount: updated.paymentAmount,
+      paymentMethod: updated.paymentMethod,
+      transactionId: updated.paymentTransactionId
+    });
+
+    res.json({ success: true, message: 'Member payment verified and Payment Successful email/SMS sent.', member: updated });
+  } catch (err) {
+    console.error('Error verifying member payment:', err);
+    res.status(500).json({ error: 'Failed to verify member payment' });
+  }
+});
+
 // Admin approves Member Application
 app.put('/api/members/:id/approve', async (req, res) => {
   try {
@@ -564,6 +939,11 @@ app.put('/api/members/:id/approve', async (req, res) => {
 
     if (!member.paymentTransactionId || !(Number(member.paymentAmount) > 0)) {
       return res.status(400).json({ error: 'Member payment has not been completed yet. Verification requires payment completion first.' });
+    }
+    if (member.paymentStatus && member.paymentStatus !== 'VERIFIED') {
+      return res.status(400).json({
+        error: 'Real payment has not been confirmed yet. Please click "Confirm Payment Received" after verifying bank/UPI credit before approving this member.'
+      });
     }
 
     // Generate Sequential Membership Number
@@ -656,10 +1036,24 @@ app.put('/api/members/:id/reject', async (req, res) => {
   }
 });
 
-// Delete member
+// Delete member (District Admin only — Super Admin is strictly read-only)
 app.delete('/api/members/:id', async (req, res) => {
   try {
     const memberId = req.params.id;
+    const adminId = req.body?.adminId || req.query?.adminId;
+    let resolvedRole = req.body?.adminRole || req.query?.adminRole;
+
+    if (adminId) {
+      const dbAdmin = await db.get('SELECT role FROM admins WHERE id = ?', adminId);
+      if (dbAdmin) resolvedRole = dbAdmin.role;
+    }
+
+    if (resolvedRole === 'SUPER_ADMIN') {
+      return res.status(403).json({
+        error: 'Super Admin has read-only access for members and cannot delete member records.'
+      });
+    }
+
     await db.run('DELETE FROM members WHERE id = ?', memberId);
     res.json({ success: true, message: 'Member deleted successfully' });
   } catch (err) {
@@ -684,7 +1078,53 @@ app.get('/api/donations', async (req, res) => {
 
 app.post('/api/donations', async (req, res) => {
   try {
-    const data = req.body;
+    const data = req.body || {};
+    const parsedAmount = parseFloat(data.amount);
+    if (!parsedAmount || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({ error: 'சரியான நன்கொடைத் தொகை தேவை / Valid donation amount is required.' });
+    }
+
+    let serverPaymentStatus = 'PENDING_VERIFICATION';
+    let cleanTxn = String(data.transactionId || '').trim();
+
+    if (data.razorpayOrderId && data.razorpayPaymentId && data.razorpaySignature) {
+      await verifyRazorpayPaymentServer({
+        orderId: data.razorpayOrderId,
+        paymentId: data.razorpayPaymentId,
+        signature: data.razorpay_signature || data.razorpaySignature,
+        expectedAmountInr: parsedAmount
+      });
+      serverPaymentStatus = 'VERIFIED';
+      cleanTxn = data.razorpayPaymentId;
+    } else {
+      const gateway = await resolveRazorpayCreds();
+      if (gateway.enabled) {
+        return res.status(400).json({
+          error: 'Razorpay online payment must be completed before submitting donation.'
+        });
+      }
+      if (!data.paymentConfirmed) {
+        return res.status(400).json({
+          error: 'கட்டணம் செலுத்தப்பட்ட பின்னரே நன்கொடை உறுதி செய்யப்படும் / Donation payment must be completed and confirmed first.'
+        });
+      }
+      if (!isValidTransactionRef(cleanTxn, false)) {
+        return res.status(400).json({
+          error: 'உண்மையான 10-30 இலக்க UPI UTR / வங்கி பரிவர்த்தனை எண்ணை உள்ளிடவும் (TEST/123456 போன்றவை ஏற்கப்படாது) / Valid 10–30 char real UPI UTR or Bank Ref is required.'
+        });
+      }
+    }
+
+    const duplicateTxn = await db.get(
+      'SELECT id FROM donations WHERE LOWER(transactionId) = LOWER(?) LIMIT 1',
+      cleanTxn
+    );
+    if (duplicateTxn) {
+      return res.status(409).json({
+        error: 'இந்த Transaction ID / UTR ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது / This Transaction ID / UTR has already been recorded.'
+      });
+    }
+
     const donRow = await db.get('SELECT COUNT(*) as count FROM donations');
     const donCount = Number(donRow?.count || 0) + 1;
     const seq = String(donCount).padStart(6, '0');
@@ -693,8 +1133,8 @@ app.post('/api/donations', async (req, res) => {
     const dateStr = data.date || new Date().toISOString().split('T')[0];
 
     await db.run(`
-      INSERT INTO donations (id, receiptNumber, donorName, mobile, whatsapp, email, address, amount, purpose, paymentMethod, transactionId, date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO donations (id, receiptNumber, donorName, mobile, whatsapp, email, address, amount, purpose, paymentMethod, transactionId, paymentStatus, paymentProofUrl, date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       id,
       receiptNum,
@@ -703,26 +1143,66 @@ app.post('/api/donations', async (req, res) => {
       data.whatsapp || data.mobile || '',
       data.email || '',
       data.address || '',
-      parseFloat(data.amount) || 1000,
+      parsedAmount,
       data.purpose || 'General Sangam Social Service',
-      data.paymentMethod || 'UPI',
-      data.transactionId || `TXN-${Date.now().toString().slice(-8)}`,
+      data.paymentMethod || 'UPI / GPay / QR',
+      cleanTxn,
+      serverPaymentStatus,
+      data.paymentProofUrl || '',
       dateStr
     );
 
     const donation = await db.get('SELECT * FROM donations WHERE id = ?', id);
 
-    // Trigger Notification & Messages to Donor AND Admin
-    await notifyDonation({ donation });
+    // Send "Payment Successful" Email & SMS ONLY when payment is truly VERIFIED (Razorpay)
+    // Otherwise wait for Admin to confirm real bank/UPI credit!
+    if (serverPaymentStatus === 'VERIFIED') {
+      await notifyDonation({ donation });
+    } else {
+      await notifyAdmin({
+        title: `Verify Donation Payment: ₹${donation.amount} (UTR: ${donation.transactionId})`,
+        message: `Donor ${donation.donorName} (+91 ${donation.mobile || 'N/A'}) submitted UTR ${donation.transactionId} for ₹${donation.amount}. Confirm bank credit in Donations Ledger to dispatch Payment Successful email & SMS.`,
+        type: 'DONATION',
+        recipientMobile: donation.mobile || null,
+        subject: `Verify Donation UTR ₹${donation.amount} - ${donation.receiptNumber}`
+      });
+    }
 
     res.status(201).json({
       success: true,
-      message: 'Donation received successfully',
+      paymentStatus: serverPaymentStatus,
+      message: serverPaymentStatus === 'VERIFIED'
+        ? 'Donation payment verified and receipt sent!'
+        : 'Donation UTR proof submitted for bank verification. Payment Successful email & SMS will be sent once confirmed.',
       donation
     });
   } catch (err) {
     console.error('Error adding donation:', err);
-    res.status(500).json({ error: 'Failed to add donation' });
+    res.status(400).json({ error: err.message || 'Failed to add donation' });
+  }
+});
+
+// Admin confirms real bank/UPI payment received for a Donation -> sends Payment Successful Email & SMS!
+app.put('/api/donations/:id/verify-payment', async (req, res) => {
+  try {
+    const donation = await db.get('SELECT * FROM donations WHERE id = ?', req.params.id);
+    if (!donation) {
+      return res.status(404).json({ error: 'Donation not found' });
+    }
+
+    await db.run("UPDATE donations SET paymentStatus = 'VERIFIED' WHERE id = ?", donation.id);
+    const updated = await db.get('SELECT * FROM donations WHERE id = ?', donation.id);
+
+    await notifyDonation({ donation: updated });
+
+    res.json({
+      success: true,
+      message: 'Donation payment confirmed! Payment Successful email & SMS sent to donor.',
+      donation: updated
+    });
+  } catch (err) {
+    console.error('Error verifying donation payment:', err);
+    res.status(500).json({ error: 'Failed to verify donation payment' });
   }
 });
 
@@ -763,10 +1243,38 @@ app.post('/api/events', async (req, res) => {
       data.maxParticipants || 500, data.bannerUrl, data.pasaraiId || ''
     );
     const event = await db.get('SELECT * FROM events WHERE id = ?', id);
+    await notifyUsersAboutNewEvent({ event });
     res.status(201).json(event);
   } catch (err) {
     console.error('Error adding event:', err);
     res.status(500).json({ error: 'Failed to add event' });
+  }
+});
+
+// List event registrations for a user (by mobile / email)
+app.get('/api/events/registrations', async (req, res) => {
+  try {
+    const { mobile, email } = req.query;
+    let query = 'SELECT * FROM event_registrations WHERE 1=1';
+    const params = [];
+    if (mobile || email) {
+      const conds = [];
+      if (mobile) {
+        conds.push('memberMobile = ?');
+        params.push(String(mobile).replace(/\D/g, '').slice(-10));
+      }
+      if (email) {
+        conds.push('LOWER(memberEmail) = LOWER(?)');
+        params.push(String(email).trim());
+      }
+      query += ` AND (${conds.join(' OR ')})`;
+    }
+    query += ' ORDER BY createdAt DESC';
+    const rows = await db.all(query, ...params);
+    res.json(rows);
+  } catch (err) {
+    console.error('Error fetching event registrations:', err);
+    res.status(500).json({ error: 'Failed to fetch event registrations' });
   }
 });
 
@@ -864,6 +1372,7 @@ app.post('/api/news', async (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `, id, data.title, data.titleTamil, data.category, dateStr, data.summary, data.content, data.imageUrl);
     const item = await db.get('SELECT * FROM news WHERE id = ?', id);
+    await notifyUsersAboutNewNews({ news: item });
     res.status(201).json(item);
   } catch (err) {
     console.error('Error adding news:', err);
@@ -938,7 +1447,7 @@ app.delete('/api/certificates/:id', async (req, res) => {
 
 app.get('/api/admins', async (req, res) => {
   try {
-    const admins = await db.all('SELECT id, name, username, password, role, district, createdAt FROM admins ORDER BY createdAt ASC');
+    const admins = await db.all('SELECT id, name, username, password, role, district, email, createdAt FROM admins ORDER BY createdAt ASC');
     res.json(admins);
   } catch (err) {
     console.error('Error fetching admins:', err);
@@ -950,6 +1459,7 @@ app.post('/api/admins', async (req, res) => {
   try {
     const data = req.body;
     const cleanUsername = String(data.username || '').toLowerCase().trim();
+    const cleanEmail = String(data.email || '').trim();
     const existing = await db.get('SELECT id FROM admins WHERE LOWER(username) = ?', cleanUsername);
     if (existing) {
       return res.status(400).json({ error: 'Username already exists. Please choose another username.' });
@@ -959,19 +1469,42 @@ app.post('/api/admins', async (req, res) => {
     const today = new Date().toISOString().split('T')[0];
 
     await db.run(`
-      INSERT INTO admins (id, name, username, password, role, district, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO admins (id, name, username, password, role, district, email, createdAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `,
       id, data.name, cleanUsername,
       data.password, data.role || 'DISTRICT_ADMIN',
-      data.district || 'Chennai', today
+      data.district || 'Chennai', cleanEmail, today
     );
 
-    const admin = await db.get('SELECT id, name, username, password, role, district, createdAt FROM admins WHERE id = ?', id);
+    const admin = await db.get('SELECT id, name, username, password, role, district, email, createdAt FROM admins WHERE id = ?', id);
     res.status(201).json(admin);
   } catch (err) {
     console.error('Error adding admin:', err);
     res.status(500).json({ error: 'Failed to add admin' });
+  }
+});
+
+app.put('/api/admins/:id', async (req, res) => {
+  try {
+    const { email, name, password, district } = req.body || {};
+    const existing = await db.get('SELECT * FROM admins WHERE id = ?', req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Admin account not found' });
+    }
+    await db.run(
+      'UPDATE admins SET name = ?, password = ?, district = ?, email = ? WHERE id = ?',
+      name !== undefined ? String(name).trim() : existing.name,
+      password !== undefined && String(password).trim() ? String(password) : existing.password,
+      district !== undefined ? String(district).trim() : existing.district,
+      email !== undefined ? String(email).trim() : (existing.email || ''),
+      req.params.id
+    );
+    const updated = await db.get('SELECT id, name, username, password, role, district, email, createdAt FROM admins WHERE id = ?', req.params.id);
+    res.json(updated);
+  } catch (err) {
+    console.error('Error updating admin:', err);
+    res.status(500).json({ error: 'Failed to update admin' });
   }
 });
 
@@ -1094,9 +1627,9 @@ app.post('/api/pasarai', async (req, res) => {
     const bearers = typeof data.officeBearers === 'string' ? data.officeBearers : JSON.stringify(data.officeBearers || []);
 
     await db.run(`
-      INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, id, data.name, data.nameTamil, data.description, data.descriptionTamil, bearers, data.memberCount || 100, data.icon || 'Users', data.category || 'Youth', data.image || '');
+      INSERT INTO pasarai (id, name, nameTamil, description, descriptionTamil, officeBearers, memberCount, icon, category, image, fee)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, id, data.name, data.nameTamil, data.description, data.descriptionTamil, bearers, data.memberCount || 100, data.icon || 'Users', data.category || 'Youth', data.image || '', Number(data.fee ?? 100));
 
     const wing = await db.get('SELECT * FROM pasarai WHERE id = ?', id);
     res.status(201).json({
@@ -1106,6 +1639,37 @@ app.post('/api/pasarai', async (req, res) => {
   } catch (err) {
     console.error('Error adding pasarai wing:', err);
     res.status(500).json({ error: 'Failed to add wing' });
+  }
+});
+
+app.put('/api/pasarai/:id/fee', async (req, res) => {
+  try {
+    const fee = Number(req.body?.fee);
+    if (Number.isNaN(fee) || fee < 0) {
+      return res.status(400).json({ error: 'Valid wing fee is required.' });
+    }
+    await db.run('UPDATE pasarai SET fee = ? WHERE id = ?', fee, req.params.id);
+    const updated = await db.get('SELECT * FROM pasarai WHERE id = ?', req.params.id);
+    res.json({ success: true, wing: updated, message: 'Wing fee updated successfully' });
+  } catch (err) {
+    console.error('Error updating wing fee:', err);
+    res.status(500).json({ error: 'Failed to update wing fee' });
+  }
+});
+
+app.put('/api/pasarai/fees/bulk', async (req, res) => {
+  try {
+    const fees = Array.isArray(req.body?.fees) ? req.body.fees : [];
+    for (const item of fees) {
+      const f = Number(item.fee);
+      if (item.id && !Number.isNaN(f) && f >= 0) {
+        await db.run('UPDATE pasarai SET fee = ? WHERE id = ?', f, item.id);
+      }
+    }
+    res.json({ success: true, message: 'All wing payment fees updated successfully' });
+  } catch (err) {
+    console.error('Error updating wing fees in bulk:', err);
+    res.status(500).json({ error: 'Failed to update wing fees' });
   }
 });
 
@@ -1165,6 +1729,16 @@ app.put('/api/notifications/:id/read', async (req, res) => {
   }
 });
 
+app.delete('/api/notifications/:id', async (req, res) => {
+  try {
+    await db.run('DELETE FROM notifications WHERE id = ?', req.params.id);
+    res.json({ success: true, message: 'Notification deleted' });
+  } catch (err) {
+    console.error('Error deleting notification:', err);
+    res.status(500).json({ error: 'Failed to delete notification' });
+  }
+});
+
 // Get Live Message Audit Logs (Simulated SMS / WhatsApp / Email)
 app.get('/api/messages/logs', async (req, res) => {
   try {
@@ -1173,6 +1747,16 @@ app.get('/api/messages/logs', async (req, res) => {
   } catch (err) {
     console.error('Error fetching message logs:', err);
     res.status(500).json({ error: 'Failed to fetch message logs' });
+  }
+});
+
+app.delete(['/api/messages/:id', '/api/messages/logs/:id'], async (req, res) => {
+  try {
+    await db.run('DELETE FROM messages_log WHERE id = ?', req.params.id);
+    res.json({ success: true, message: 'Message log deleted' });
+  } catch (err) {
+    console.error('Error deleting message log:', err);
+    res.status(500).json({ error: 'Failed to delete message log' });
   }
 });
 
@@ -1303,47 +1887,56 @@ app.post('/api/settings/sms', async (req, res) => {
 // Test Live SMS Dispatch endpoint
 app.post('/api/settings/test-sms', async (req, res) => {
   try {
-    const { mobile } = req.body;
+    const { mobile, email = '' } = req.body;
     const cleanMobile = mobile?.replace(/\D/g, '').slice(-10);
     if (!cleanMobile || cleanMobile.length !== 10) {
       return res.status(400).json({ error: 'சரியான 10 இலக்க மொபைல் எண் தேவை / Valid 10-digit mobile number required' });
     }
-    const result = await generateAndSaveOtp(cleanMobile, 'TEST');
-    res.json({ success: true, message: `Test random OTP dispatched to +91 ${cleanMobile}`, mobile: cleanMobile, isRealSmsActive: result.isRealSmsGatewayActive });
+    const result = await generateAndSaveOtp(cleanMobile, 'TEST', email);
+    res.json({
+      success: result.smsDelivered,
+      message: result.smsDelivered
+        ? `Live SMS OTP sent to +91 ${cleanMobile}`
+        : `SMS Gateway did not deliver (${result.smsError || 'Gateway not active'})`,
+      mobile: cleanMobile,
+      isRealSmsActive: result.isRealSmsGatewayActive,
+      smsDelivered: result.smsDelivered,
+      smsError: result.smsError,
+      emailSentTo: result.emailSentTo,
+      emailDelivered: result.emailDelivered
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Get Email (SMTP) & Admin Notification Settings
+// Get Email (SMTP / HTTPS API) & Admin Notification Settings
 app.get('/api/settings/email', async (req, res) => {
   try {
-    const smtpUser = process.env.SMTP_USER || (await getSetting('smtp_user')) || '';
-    const smtpPass = process.env.SMTP_PASS || (await getSetting('smtp_pass')) || '';
-    const smtpHost = process.env.SMTP_HOST || (await getSetting('smtp_host')) || (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
-    const smtpPort = process.env.SMTP_PORT || (await getSetting('smtp_port')) || '587';
-    const smtpFrom = process.env.SMTP_FROM || (await getSetting('smtp_from')) || '';
-    const { adminEmail, adminMobile } = await getAdminNotificationContacts();
-
-    res.json({
-      smtpConfigured: !!(smtpHost && smtpUser && smtpPass),
-      smtpHost,
-      smtpPort,
-      smtpUser,
-      smtpFrom,
-      adminEmail,
-      adminMobile
-    });
+    const status = await getActiveEmailStatus();
+    res.json(status);
   } catch (err) {
     console.error('Error loading email settings:', err);
     res.status(500).json({ error: 'Failed to load email settings' });
   }
 });
 
-// Update Email (SMTP) & Admin Alert Settings
+// Update Email (SMTP / HTTPS API) & Admin Alert Settings
 app.post('/api/settings/email', async (req, res) => {
   try {
-    const { smtp_host, smtp_port, smtp_user, smtp_pass, smtp_from, admin_email, admin_mobile } = req.body || {};
+    const {
+      smtp_host,
+      smtp_port,
+      smtp_user,
+      smtp_pass,
+      smtp_from,
+      admin_email,
+      admin_mobile,
+      brevo_api_key,
+      resend_api_key,
+      email_webhook_url
+    } = req.body || {};
+
     if (smtp_host !== undefined) await setSetting('smtp_host', String(smtp_host).trim());
     if (smtp_port !== undefined) await setSetting('smtp_port', String(smtp_port).trim() || '587');
     if (smtp_user !== undefined) await setSetting('smtp_user', String(smtp_user).trim());
@@ -1351,6 +1944,9 @@ app.post('/api/settings/email', async (req, res) => {
     if (smtp_from !== undefined) await setSetting('smtp_from', String(smtp_from).trim());
     if (admin_email !== undefined) await setSetting('admin_email', String(admin_email).trim());
     if (admin_mobile !== undefined) await setSetting('admin_mobile', String(admin_mobile).replace(/\D/g, '').slice(-10));
+    if (brevo_api_key !== undefined && String(brevo_api_key).trim()) await setSetting('brevo_api_key', String(brevo_api_key).trim());
+    if (resend_api_key !== undefined && String(resend_api_key).trim()) await setSetting('resend_api_key', String(resend_api_key).trim());
+    if (email_webhook_url !== undefined) await setSetting('email_webhook_url', String(email_webhook_url).trim());
 
     resetEmailTransporter();
     res.json({ success: true, message: 'Email & Admin Alert settings saved in database' });
@@ -1365,10 +1961,82 @@ app.post('/api/settings/test-email', async (req, res) => {
   try {
     const { email } = req.body || {};
     const result = await sendTestEmail(email);
-    res.json({ success: true, message: `Test email sent successfully to ${result.recipient}`, recipient: result.recipient });
+    res.json({
+      success: true,
+      message: `Test email sent successfully to ${result.recipient} via ${result.provider}`,
+      recipient: result.recipient,
+      provider: result.provider
+    });
   } catch (err) {
     console.error('Error sending test email:', err);
     res.status(400).json({ error: err.message || 'Failed to send test email' });
+  }
+});
+
+// Payment Page Configuration Settings
+const DEFAULT_PAYMENT_PAGE_CONFIG = {
+  upiId: 'tamilsangam@upi',
+  upiMerchantName: 'TamilSangamTN',
+  bankName: 'State Bank of India (SBI)',
+  bankAccountNumber: '402918273645',
+  bankIfsc: 'SBIN0001234',
+  paymentNote: 'Scan with GPay, PhonePe, Paytm, BHIM, or any UPI App',
+  paymentNoteTamil: 'GPay, PhonePe, Paytm, BHIM அல்லது எந்த UPI செயலி மூலமும் QR ஸ்கேன் செய்து செலுத்தலாம்',
+  enableUpi: true,
+  enableCard: true,
+  enableNetBanking: true
+};
+
+app.get('/api/settings/payment', async (req, res) => {
+  try {
+    const raw = await getSetting('payment_page_config');
+    const parsed = raw ? JSON.parse(raw) : {};
+    const creds = await resolveRazorpayCreds();
+    res.json({
+      ...DEFAULT_PAYMENT_PAGE_CONFIG,
+      ...parsed,
+      razorpayKeyId: creds.keyId || '',
+      razorpaySecretConfigured: Boolean(creds.keySecret)
+    });
+  } catch (err) {
+    console.error('Error loading payment settings:', err);
+    res.json(DEFAULT_PAYMENT_PAGE_CONFIG);
+  }
+});
+
+app.post('/api/settings/payment', async (req, res) => {
+  try {
+    const raw = await getSetting('payment_page_config');
+    const existing = raw ? JSON.parse(raw) : {};
+    const body = req.body || {};
+
+    if (typeof body.razorpayKeyId === 'string') {
+      await setSetting('razorpay_key_id', body.razorpayKeyId.trim());
+    }
+    if (typeof body.razorpayKeySecret === 'string' && body.razorpayKeySecret.trim()) {
+      await setSetting('razorpay_key_secret', body.razorpayKeySecret.trim());
+    }
+
+    const { razorpayKeySecret: _ignoredSecret, ...safeBody } = body;
+    const merged = {
+      ...DEFAULT_PAYMENT_PAGE_CONFIG,
+      ...existing,
+      ...safeBody
+    };
+    await setSetting('payment_page_config', JSON.stringify(merged));
+    const creds = await resolveRazorpayCreds();
+    res.json({
+      success: true,
+      config: {
+        ...merged,
+        razorpayKeyId: creds.keyId || '',
+        razorpaySecretConfigured: Boolean(creds.keySecret)
+      },
+      message: 'Payment page settings saved successfully'
+    });
+  } catch (err) {
+    console.error('Error saving payment settings:', err);
+    res.status(500).json({ error: 'Failed to save payment settings' });
   }
 });
 

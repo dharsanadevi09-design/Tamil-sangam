@@ -11,6 +11,7 @@ import { SearchModal } from './components/SearchModal';
 import { OtpModal } from './components/MembershipFlow/OtpModal';
 import { MemberLoginModal } from './components/MembershipFlow/MemberLoginModal';
 import { RegistrationForm } from './components/MembershipFlow/RegistrationForm';
+import { MembershipPaymentGate, type VerifiedMembershipPayment } from './components/MembershipFlow/MembershipPaymentGate';
 import { ReviewAndPaymentModal } from './components/MembershipFlow/ReviewAndPaymentModal';
 import { PublicVerification } from './components/IdCard/PublicVerification';
 import { DonateModal } from './components/Donation/DonateModal';
@@ -28,7 +29,9 @@ import {
   saveLoggedInMember, 
   getSavedLoggedInAdmin, 
   saveLoggedInAdmin,
-  getGallery
+  getGallery,
+  getRegisteredEventIds,
+  addRegisteredEventId
 } from './services/storageService';
 import { api } from './services/apiClient';
 import { TN_DISTRICTS } from './data/mockData';
@@ -58,6 +61,7 @@ export function App() {
   // Modals & Workflows
   const [isOtpModalOpen, setIsOtpModalOpen] = useState(false);
   const [verifiedMobileForRegistration, setVerifiedMobileForRegistration] = useState<string | null>(null);
+  const [verifiedMembershipPayment, setVerifiedMembershipPayment] = useState<VerifiedMembershipPayment | null>(null);
   const [pendingFormData, setPendingFormData] = useState<Partial<MemberApplication> | null>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
@@ -80,6 +84,20 @@ export function App() {
   const [eventRegDistrict, setEventRegDistrict] = useState(TN_DISTRICTS[2].name);
   const [isRegisteringEvent, setIsRegisteringEvent] = useState(false);
   const [eventRegConfirmation, setEventRegConfirmation] = useState<{ id: string; eventTitle: string; mobile: string } | null>(null);
+  const [registeredEventIds, setRegisteredEventIds] = useState<string[]>(() => getRegisteredEventIds());
+
+  useEffect(() => {
+    if (!loggedInMember?.mobile && !loggedInMember?.email) return;
+    api.getEventRegistrations({ mobile: loggedInMember.mobile, email: loggedInMember.email })
+      .then((rows) => {
+        if (Array.isArray(rows) && rows.length > 0) {
+          const ids = rows.map(r => r.eventId).filter(Boolean);
+          ids.forEach(addRegisteredEventId);
+          setRegisteredEventIds(prev => Array.from(new Set([...prev, ...ids])));
+        }
+      })
+      .catch(() => {});
+  }, [loggedInMember?.mobile, loggedInMember?.email]);
 
   const openEventRegistration = (evt: EventItem) => {
     setSelectedEventForReg(evt);
@@ -144,6 +162,10 @@ export function App() {
           recipientMobile: loggedInMember.mobile,
         });
       }
+      addRegisteredEventId(selectedEventForReg.id);
+      setRegisteredEventIds(prev =>
+        prev.includes(selectedEventForReg.id) ? prev : [...prev, selectedEventForReg.id]
+      );
       setEventRegConfirmation({
         id: regId,
         eventTitle: getEventText(selectedEventForReg, 'title', currentLang),
@@ -194,28 +216,54 @@ export function App() {
     setTheme(prev => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // STEP 1: OTP Verified -> Unlocks Registration Form
+  // STEP 1: OTP Verified -> Unlocks Step 2: Membership Fee Payment Gate (REQUIRED before registration form)
   const handleOtpVerified = (verifiedMobile: string) => {
     setIsOtpModalOpen(false);
+    setVerifiedMembershipPayment(null);
     setVerifiedMobileForRegistration(verifiedMobile);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // STEP 2: Registration Form Completed -> Opens Review & Payment
+  // STEP 2: Fee Paid & Verified -> Unlocks Step 3: Registration Form
+  const handleMembershipPaymentVerified = (payment: VerifiedMembershipPayment) => {
+    setVerifiedMembershipPayment(payment);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // STEP 3: Registration Form Completed -> Opens Final Review & Submit
   const handleFormCompleted = (formData: Partial<MemberApplication>) => {
-    setPendingFormData(formData);
+    setPendingFormData({
+      ...formData,
+      ...(verifiedMembershipPayment ? {
+        categoryId: verifiedMembershipPayment.categoryId,
+        categoryName: verifiedMembershipPayment.categoryName,
+        pasaraiId: verifiedMembershipPayment.pasaraiId,
+        pasaraiName: verifiedMembershipPayment.pasaraiName,
+        paymentAmount: verifiedMembershipPayment.amount,
+        paymentTransactionId: verifiedMembershipPayment.transactionId,
+        paymentMethod: verifiedMembershipPayment.paymentMethod,
+        paymentDate: verifiedMembershipPayment.paymentDate,
+        paymentStatus: verifiedMembershipPayment.paymentStatus,
+        paymentProofUrl: verifiedMembershipPayment.paymentProofUrl,
+        ...(verifiedMembershipPayment.razorpayOrderId ? {
+          razorpayOrderId: verifiedMembershipPayment.razorpayOrderId,
+          razorpayPaymentId: verifiedMembershipPayment.razorpayPaymentId,
+          razorpaySignature: verifiedMembershipPayment.razorpaySignature
+        } : {})
+      } : {})
+    } as any);
     setIsPaymentModalOpen(true);
   };
 
-  // STEP 3: Payment Confirmed -> Save Application & Generate ID Card
+  // STEP 3B: Confirm & Become Member (Backend verifies OTP + Fee Paid before creating Member)
   const handleConfirmAndPay = async (paymentDetails: { paymentMethod: string; transactionId: string }): Promise<MemberApplication | undefined> => {
     if (!pendingFormData) return;
 
     const fullApp: Omit<MemberApplication, 'id' | 'status'> = {
       ...(pendingFormData as any),
-      paymentMethod: paymentDetails.paymentMethod,
-      paymentTransactionId: paymentDetails.transactionId,
-      paymentDate: new Date().toISOString().split('T')[0],
+      paymentMethod: paymentDetails.paymentMethod || pendingFormData.paymentMethod,
+      paymentTransactionId: paymentDetails.transactionId || pendingFormData.paymentTransactionId,
+      paymentDate: pendingFormData.paymentDate || new Date().toISOString().split('T')[0],
       mobileVerified: true,
     };
 
@@ -223,10 +271,11 @@ export function App() {
     return created;
   };
 
-  // STEP 4: User Enters OTP -> Verify & Complete Login
+  // STEP 4: Membership Submitted -> Redirect to Member Dashboard
   const handlePostRegistrationLogin = (member: MemberApplication) => {
     setIsPaymentModalOpen(false);
     setVerifiedMobileForRegistration(null);
+    setVerifiedMembershipPayment(null);
     setPendingFormData(null);
     saveLoggedInMember(member);
     setLoggedInMember(member);
@@ -304,12 +353,28 @@ export function App() {
             currentLang={currentLang}
             currentAdmin={currentAdmin}
           />
-        ) : verifiedMobileForRegistration ? (
-          /* Step 2: Unlocked Membership Registration Form after Mobile OTP */
+        ) : verifiedMobileForRegistration && !verifiedMembershipPayment ? (
+          /* Step 2: Mandatory Membership Fee Payment Gate right after Mobile OTP Verification */
+          <MembershipPaymentGate
+            verifiedMobile={verifiedMobileForRegistration}
+            preselectedPasaraiId={selectedPasaraiId}
+            onPaymentVerified={handleMembershipPaymentVerified}
+            onCancel={() => {
+              setVerifiedMobileForRegistration(null);
+              setVerifiedMembershipPayment(null);
+            }}
+            currentLang={currentLang}
+          />
+        ) : verifiedMobileForRegistration && verifiedMembershipPayment ? (
+          /* Step 3: Unlocked Membership Registration Form ONLY AFTER OTP + Fee Payment */
           <RegistrationForm
             verifiedMobile={verifiedMobileForRegistration}
+            paidPayment={verifiedMembershipPayment}
             onFormCompleted={handleFormCompleted}
-            onCancel={() => setVerifiedMobileForRegistration(null)}
+            onCancel={() => {
+              setVerifiedMobileForRegistration(null);
+              setVerifiedMembershipPayment(null);
+            }}
             currentLang={currentLang}
             preselectedPasaraiId={selectedPasaraiId}
           />
@@ -406,12 +471,23 @@ export function App() {
                             <span className="font-bold text-[#8B1E26] dark:text-red-400">
                               {currentLang === 'ta' ? `நாள்: ${evt.date}` : `Date: ${evt.date}`}
                             </span>
-                            <button
-                              onClick={() => openEventRegistration(evt)}
-                              className="bg-[#8B1E26] text-white font-extrabold px-3 py-1.5 rounded-lg text-xs hover:bg-[#72151C] transition-colors cursor-pointer"
-                            >
-                              {currentLang === 'ta' ? 'நிகழ்வில் பதிவு செய்க' : 'Register Event'}
-                            </button>
+                            {registeredEventIds.includes(evt.id) ? (
+                              <button
+                                type="button"
+                                onClick={() => openEventRegistration(evt)}
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold px-3 py-1.5 rounded-lg text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shadow-sm"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{currentLang === 'ta' ? 'பதிவு செய்யப்பட்டது' : 'Registered'}</span>
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => openEventRegistration(evt)}
+                                className="bg-[#8B1E26] text-white font-extrabold px-3 py-1.5 rounded-lg text-xs hover:bg-[#72151C] transition-colors cursor-pointer"
+                              >
+                                {currentLang === 'ta' ? 'நிகழ்வில் பதிவு செய்க' : 'Register Event'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -506,6 +582,7 @@ export function App() {
         onAlreadyRegistered={(existingMember) => {
           setIsOtpModalOpen(false);
           setVerifiedMobileForRegistration(null);
+          setVerifiedMembershipPayment(null);
           saveLoggedInMember(existingMember);
           setLoggedInMember(existingMember);
           setActiveTab('member-dashboard');

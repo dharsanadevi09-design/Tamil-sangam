@@ -1,6 +1,6 @@
 import type { MemberApplication, DonationRecord, EventItem, CertificateItem, NewsItem, SystemNotification, MembershipCategory, AdminAccount, GalleryItem, Pasarai } from '../types';
 import { INITIAL_MEMBERS, INITIAL_DONATIONS, INITIAL_EVENTS, INITIAL_NEWS, INITIAL_CERTIFICATES, MEMBERSHIP_CATEGORIES, PASARAI_WINGS } from '../data/mockData';
-import { api } from './apiClient';
+import { api, ApiError } from './apiClient';
 
 const KEYS = {
   MEMBERS: 'ts_members_v1',
@@ -346,6 +346,9 @@ export const addMemberApplication = async (app: Omit<MemberApplication, 'id' | '
     const res = await api.createMember(app);
     createdApp = res.member;
   } catch (err) {
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && !err.isEndpointMissing) {
+      throw err;
+    }
     console.warn('API createMember fallback to local:', err);
     const today = new Date().toISOString().split('T')[0];
 
@@ -467,13 +470,23 @@ export const saveDonations = (donations: DonationRecord[]) => {
   localStorage.setItem(KEYS.DONATIONS, JSON.stringify(donations));
 };
 
-export const addDonation = async (donationData: Omit<DonationRecord, 'id' | 'receiptNumber' | 'date'>): Promise<DonationRecord> => {
+export const addDonation = async (
+  donationData: Omit<DonationRecord, 'id' | 'receiptNumber' | 'date'> & {
+    paymentConfirmed?: boolean;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    razorpaySignature?: string;
+  }
+): Promise<DonationRecord> => {
   let createdDonation: DonationRecord;
 
   try {
     const res = await api.createDonation(donationData);
     createdDonation = res.donation;
   } catch (err) {
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && !err.isEndpointMissing) {
+      throw err;
+    }
     console.warn('API createDonation fallback to local:', err);
     const donations = getDonations();
     const seq = String(donations.length + 1).padStart(6, '0');
@@ -481,6 +494,7 @@ export const addDonation = async (donationData: Omit<DonationRecord, 'id' | 'rec
       ...donationData,
       id: `DON-${Date.now().toString().slice(-4)}`,
       receiptNumber: `TS-DON-2026-${seq}`,
+      paymentStatus: donationData.razorpayPaymentId ? 'VERIFIED' : 'PENDING_VERIFICATION',
       date: new Date().toISOString().split('T')[0]
     };
   }
@@ -493,13 +507,6 @@ export const addDonation = async (donationData: Omit<DonationRecord, 'id' | 'rec
     donations.unshift(createdDonation);
   }
   localStorage.setItem(KEYS.DONATIONS, JSON.stringify(donations));
-
-  addNotification({
-    title: 'Donation Received & Receipt Generated',
-    message: `Thank you ${donationData.donorName} for donating ₹${donationData.amount}. Receipt #${createdDonation.receiptNumber} generated.`,
-    type: 'DONATION',
-    recipientMobile: donationData.mobile
-  });
 
   return createdDonation;
 };
@@ -619,6 +626,10 @@ export const getCategories = (): MembershipCategory[] => {
   return data ? JSON.parse(data) : MEMBERSHIP_CATEGORIES;
 };
 
+export const saveCategories = (cats: MembershipCategory[]) => {
+  localStorage.setItem(KEYS.CATEGORIES, JSON.stringify(cats));
+};
+
 export const updateCategoryFee = (catId: string, newFee: number) => {
   const cats = getCategories();
   const updated = cats.map(c => c.id === catId ? { ...c, fee: newFee } : c);
@@ -644,6 +655,27 @@ export const addNotification = (notif: Omit<SystemNotification, 'id' | 'date' | 
   };
   list.unshift(newNotif);
   localStorage.setItem(KEYS.NOTIFICATIONS, JSON.stringify(list));
+};
+
+export const deleteLocalNotification = (id: string) => {
+  const list = getNotifications().filter(n => n.id !== id);
+  localStorage.setItem(KEYS.NOTIFICATIONS, JSON.stringify(list));
+};
+
+export const getRegisteredEventIds = (): string[] => {
+  try {
+    const raw = localStorage.getItem('ts_registered_events');
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const addRegisteredEventId = (eventId: string) => {
+  const existing = getRegisteredEventIds();
+  if (!existing.includes(eventId)) {
+    localStorage.setItem('ts_registered_events', JSON.stringify([...existing, eventId]));
+  }
 };
 
 // --- GALLERY MANAGEMENT ---
